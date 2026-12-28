@@ -208,8 +208,12 @@ struct System {
     try d.write(to: f)
     return d
   }
-  // An update can be made without Google's images when these are still here
-  var light: Bool { FileManager.default.fileExists(atPath: kept.appendingPathComponent(pack.google.images[0].sum.prefix(12) + "/build.prop").path) }
+  // An update can be made without Google's images when all that it needs of them is still here
+  var light: Bool {
+    guard let m = try? JSONDecoder().decode(Make.self, from: Data(contentsOf: parts.appendingPathComponent("make.json"))) else { return false }
+    return m.files.values.map { $0.how.split(separator: " ") }.filter { ["copy", "wifi", "settings"].contains($0[0]) }
+      .allSatisfy { FileManager.default.fileExists(atPath: kept.appendingPathComponent(pack.google.images[0].sum.prefix(12) + "/" + $0[1]).path) }
+  }
   func clean() { for n in pack.google.images.map(\.name) + [System.changes, System.first, "Image", "mac.dtb", "google.zip"] { try? FileManager.default.removeItem(at: folder.appendingPathComponent(n)) } }
 
   // Google's Wi-Fi library passes on an empty answer of any radio that is not from Qualcomm. It has to say "not supported"

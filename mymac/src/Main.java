@@ -17,6 +17,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -179,6 +180,8 @@ public final class Main extends Activity {
 		scroll.addView(middle);
 		all.addView(scroll, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
 		setContentView(all);
+		int dark = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_CAPTION_BARS;	// Dark signs on a light page
+		getWindow().getInsetsController().setSystemBarsAppearance(look.dark ? 0 : dark, dark);
 		fill();
 	}
 
@@ -633,7 +636,7 @@ public final class Main extends Activity {
 			buttons.addView(look.button("Update", true, this::install));
 			c.addView(buttons);
 		} else if (newer)
-			title(c, "Hackbook " + found.version + " is here", found.notes + "\n\nThis one also changes the kernel. Start macOS and open Hackbook Setup to install it.");
+			title(c, "Hackbook " + found.version + " is here", found.notes + "\n\nThis one is installed from macOS. Start macOS and open the new Hackbook Setup.");
 		else {
 			title(c, mine.isEmpty() ? "Hackbook" : "Hackbook " + mine, step != null ? step : searched ? "This is the newest version." : "Your files and apps stay as they are when you update.");
 			buttons.addView(look.button("Look for updates", true, this::search));

@@ -24,7 +24,8 @@ def names(folder, pattern): return [f"{folder}/{p.name}" for p in sorted((R / "g
 hide(*names("etc/init", r"qti|qcom|qlm-service|qt-service|qseecomd|qttest|hlosmink|hdcp|ipacm|insmod|time_daemon|get_variant|vendor\.sensors|trusty|weaver|vboot|vpd\.rc|flashrom|futility|fwtool|i2c-executor|suspend_diagnostics|fwupd|oemlock|desktop_kernel_max|init\.bluey|init\.quartz|touchpad-inhibitor|power_attr|powertool|sys_tuner|qdcmss|storage_metrics|snapshot_collector|ota_recovery|bluetooth|camera-tool|mdtool|adb-usb-bridge|charge_control|init\.adbd|memtrack|sensors-service|keyboard_proxy|timberslide|ec_battery"))
 hide(*[p for p in names("etc/init/hw", r"qcom|qti|target")])
 hide(*names("etc/vintf/manifest", r"^(?!android\.hardware\.camera\.provider).*(qti|qcom|qspa|qasr|IAGM|IListenSound|IPAL|trusty|weaver|bluetooth|bt_lmp|bttpi|c2_manifest|futility|i2c|camera-tool|oemlock|boot-service|mdtool|snapshot|usb|sensors-multihal|charge_control|memtrack|keyboard_proxy)"))
-hide(*names("etc/permissions", r"bluetooth|vulkan|sensor|nfc|qti|qcom|fingerprint|strongbox"))
+hide(*names("etc/permissions", r"bluetooth|vulkan|sensor|nfc|qti|qcom|aicore_qc|fingerprint|strongbox"))
+hide(*names("lib64", r"Qnn|LiteRt.*Qualcomm"))	# For the AI chip of that laptop. Without them Google's apps go straight to the graphics or the processor
 hide("overlay/framework-res__quartz__auto_generated_rro_vendor.apk", "overlay/SettingsGoogleFutureFaceEnroll__quartz__auto_generated_rro_vendor.apk")	# names the face and finger readers of that laptop
 hide("apex/com.android.hardware.audio.desktop-arpal.apex", "apex/com.android.hardware.fingerprint.crosfp.apex", "apex/com.android.hardware.keymint.strongbox.desktop.apex", "apex/com.google.android.hardware.biometrics.face.apex")
 
