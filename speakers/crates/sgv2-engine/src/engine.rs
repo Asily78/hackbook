@@ -217,6 +217,17 @@ impl Engine {
             };
             engine.backstop = Some(Box::new(guard));
         }
+        if let LoadedUnit::Spp3(u) = &unit {
+            if channels >= 4 && voicing.is_none() && !prestage_from_tuning {
+                engine.load_error = Some(LoadError::Voicing);
+                return engine;
+            }
+            let Some(guard) = Backstop::heat_only(u.params(), sample_rate) else {
+                engine.load_error = Some(LoadError::Backstop);
+                return engine;
+            };
+            engine.backstop = Some(Box::new(guard));
+        }
 
         engine.unit = unit;
         engine.prestage = Some(prestage);

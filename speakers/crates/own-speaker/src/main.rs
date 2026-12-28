@@ -22,6 +22,8 @@ const N: usize = 480;
 const BAD: u32 = Health::FAILSAFE | Health::NO_PARAMS | Health::CHANNEL_MISMATCH | Health::MODEL_FAULT;
 /// Never louder than this below full, in decibels, until these speakers have proven themselves
 const TOP: u32 = 6;
+/// The six speakers of the 15-inch Mac: nobody has heard them with this yet, so they stay at half of that
+const TOP_LARGE: u32 = 12;
 const FIRST: u32 = 20;
 const STATE: &str = "/metadata/own-speaker";
 
@@ -108,9 +110,9 @@ fn guard(mut k: Box<dyn Kernel + Send>, expect: Expect, pretend: bool) {
 }
 
 /// How loud: slowly up from very quiet, and down again when the amplifiers get warm
-fn loudness(pretend: bool) {
+fn loudness(pretend: bool, top: u32, amps: usize) {
     let mut brake = Brake::default();
-    let (mut level, mut good, mut step) = (number("level").unwrap_or(FIRST).clamp(TOP, FIRST), 0u32, 0u32);
+    let (mut level, mut good, mut step) = (number("level").unwrap_or(FIRST).clamp(top, FIRST), 0u32, 0u32);
     let mut faults = S.faults.load(SeqCst);
     loop {
         std::thread::sleep(Duration::from_millis(20)); step += 1;
@@ -125,10 +127,10 @@ fn loudness(pretend: bool) {
             // A fault of an amplifier counts for the next starts too: after the second one the speakers stay off
             if f - faults >= 100 { keep("faults", number("faults").unwrap_or(0) + 1); }
             (faults, good, level) = (f, 0, FIRST); keep("level", level);
-        } else if playing && !raw.is_empty() && raw.iter().all(|&r| r > 0 && r < 93 + 65) {
+        } else if playing && raw.len() >= amps && raw.iter().all(|&r| r > 0 && r < 93 + 65) {
             good += 1;
             if good == 1500 { for n in ["playing", "starts"] { let _ = fs::remove_file(format!("{STATE}/{n}")); } }
-            if good >= 3000 && level > TOP { good = 1501; level = level.saturating_sub(2).max(TOP); keep("level", level); say(&format!("{level} dB below full from now on, the amplifiers are at {} C", S.hot.load(SeqCst))); }
+            if good >= 3000 && level > top { good = 1501; level = level.saturating_sub(2).max(top); keep("level", level); say(&format!("{level} dB below full from now on, the amplifiers are at {} C", S.hot.load(SeqCst))); }
         }
     }
 }
@@ -168,9 +170,8 @@ fn main() {
     let a: Vec<String> = std::env::args().collect();
     let get = |n: &str| a.iter().position(|x| x == n).and_then(|i| a.get(i + 1)).cloned();
     let pretend = a.iter().any(|x| x == "--pretend");
-    let board = get("--board").unwrap_or("j813".into());
     let blob = get("--params").and_then(|p| fs::read(p).ok());
-    if let Some(f) = get("--check") { return check(blob.expect("params"), &board, &f); }
+    if let Some(f) = get("--check") { return check(blob.expect("params"), &get("--board").unwrap_or("j813".into()), &f); }
     let _ = fs::create_dir_all(STATE);
     // Another version starts from the beginning
     let id = blob.as_deref().map_or(0, |b| b.iter().fold(env!("CARGO_PKG_VERSION").len() as u32 + 1, |h, &x| h.wrapping_mul(31).wrapping_add(x.into())));
@@ -179,6 +180,7 @@ fn main() {
     unsafe { libc::mlockall(libc::MCL_CURRENT | libc::MCL_FUTURE) };
     let mut mac = None;
     for _ in 0..get("--wait").and_then(|w| w.parse().ok()).unwrap_or(60) { mac = card("AppleJ813").or_else(|| card("AppleJ815")); if mac.is_some() || pretend { break; } std::thread::sleep(Duration::from_secs(1)); }
+    let (board, id): (&'static str, &'static str) = if card("AppleJ815").is_some() { ("j815", "AppleJ815") } else { ("j813", "AppleJ813") };
     let Some(from) = card("Loopback") else { say("no loop"); std::process::exit(1) };
     // The end the system asks for is not a bad one
     extern "C" fn end(_: i32) { unsafe { libc::unlink(c"/metadata/own-speaker/playing".as_ptr()); libc::_exit(0) } }
@@ -189,13 +191,12 @@ fn main() {
     let mut voice = None;
     'speakers: {
         let Some(blob) = blob.filter(|_| mac.is_some() || pretend) else { say("no speakers"); break 'speakers };
-        // Six speakers instead of four, and nobody has tried the protection there. The headphones work without it
-        if card("AppleJ815").is_some() { say("speakers left out: not tried on the 15-inch Mac"); break 'speakers }
         if broken >= 2 || number("faults").unwrap_or(0) >= 2 { say("left out, it ended badly twice"); break 'speakers }
         let scales = match blob_full_scales(&blob) { Ok(s) => s, Err(e) => { say(&e); break 'speakers } };
-        let v = Voice::load(blob, &board);
+        let v = Voice::load(blob, board);
         if let Some(e) = v.engine.load_error() { say(&format!("no protection: {e:?}")); break 'speakers }
         let n = v.engine.channels();
+        if !pretend && n != if board == "j815" { 6 } else { 4 } { say(&format!("speakers left out: settings for {n} of them")); break 'speakers }
         let k: Box<dyn Kernel + Send> = if pretend { let mut r = Recorder::healthy(n); r.route = Some("Secondary".into()); Box::new(r) } else {
             match Macaudio::open(mac.unwrap()) {
                 Ok(mut k) => {
@@ -208,10 +209,10 @@ fn main() {
                 Err(e) => { say(&format!("no protection in the kernel: {e:?}")); break 'speakers }
             }
         };
-        let expect = Expect::new(&Machine { board: "j813", card_id: "AppleJ813", amps: n, amp: Amp::Sn012776 }, scales, "Secondary");
+        let expect = Expect::new(&Machine { board, card_id: id, amps: n, amp: Amp::Sn012776 }, scales, "Secondary");
         S.healthy.store(true, SeqCst); S.beat.store(now(), SeqCst);
         std::thread::spawn(move || guard(k, expect, pretend));
-        std::thread::spawn(move || loudness(pretend));
+        std::thread::spawn(move || if board == "j815" { loudness(pretend, TOP_LARGE, n) } else { loudness(pretend, TOP, 1) });
         voice = Some(v);
     }
     fifo(50);
