@@ -1,0 +1,12 @@
+[package]
+name = "own-speaker"
+version = "1.0.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+[dependencies]
+sgv2-core = { path = "../sgv2-core" }
+sgv2-engine = { path = "../sgv2-engine" }
+sgv2-supervisor = { path = "../sgv2-supervisor" }
+libc = "0.2"
+

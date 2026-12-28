@@ -1,0 +1,4 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Test only: key NAME KEY...
+cd "$(dirname "$0")/../work/t"; N=$1; shift; for k in "$@"; do echo "sendkey $k" | nc -U -w1 $N.sock >/dev/null; done

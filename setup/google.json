@@ -1,0 +1,12 @@
+{
+ "device": "HP Googlebook 14 (quartz)",
+ "url": "https://dl.google.com/device/recovery/quartz-user/17068098/recovery.zip",
+ "size": 7877351464,
+ "need": 7706000000,
+ "images": [
+  {"name": "system.img", "offset": 177209344, "size": 1062748160, "sum": "20dab6950e3b8344681dc924af0d1f5686a86ec3e81e92dbfdc8e918d3f0fb4f"},
+  {"name": "vendor.img", "offset": 5648678912, "size": 499666944, "sum": "a24bf70c2751a8d103bc63f9b5453a94b233235420d8ff4ccafe1ad9d3c08cf0"},
+  {"name": "product.img", "offset": 6158286848, "size": 1936945152, "sum": "8adeec65c3d0c75d097241b5ec4eb858480a2b6f6ce6e7984f5a6c34eb57a66b"},
+  {"name": "system_ext.img", "offset": 8132755456, "size": 240918528, "sum": "fca34101153a85fc8a369f1dc8294a87e3aeccc50909de7f948e680a012a8b80"}
+ ]
+}

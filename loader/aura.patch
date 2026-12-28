@@ -1,0 +1,195 @@
+Start GooglebookOS on macOS 27.3, and show our name
+---
+diff --git a/src/ctxr_exec.c b/src/ctxr_exec.c
+--- a/src/ctxr_exec.c
++++ b/src/ctxr_exec.c
+@@ -470,7 +470,16 @@
+ bool ctxr_exec_window_is_fixed(void)
+ {
+     return ctxr_exec_window(NULL, NULL) && window_fixed;
++}
++
++#ifdef ESP_STAGE2
++static bool one_cpu;
++
++bool ctxr_exec_one_cpu(void)
++{
++    return one_cpu;
+ }
++#endif
+ 
+ bool ctxr_exec_os_may_start(void)
+ {
+@@ -483,6 +492,17 @@
+     if (!confined || !ctxr_exec_problem())
+         return true;
+ 
++#ifdef ESP_STAGE2
++    /*
++     * The boot CPU isn't confined. The OS can run on it alone, outside the window:
++     * payload_run() tells the kernel to leave the others where they are.
++     */
++    if (!one_cpu)
++        printf("CTXR exec: no window for the OS (%s): it runs on the first CPU only\n",
++               ctxr_exec_problem());
++    one_cpu = true;
++    return true;
++#else
+     /* Shown on the panel: this is where a user without a USB host ends up. */
+     fb_set_active(true);
+     printf("\nCTXR exec: the secondary CPUs can only run code in a window, and there is none for\n"
+@@ -492,4 +512,5 @@
+            "  Hold the power button to shut down, then hold it again to choose another system.\n",
+            ctxr_exec_problem());
+     return false;
++#endif
+ }
+diff --git a/src/ctxr_exec.h b/src/ctxr_exec.h
+--- a/src/ctxr_exec.h
++++ b/src/ctxr_exec.h
+@@ -38,5 +38,7 @@
+ bool ctxr_exec_window_is_fixed(void);
+ /* False on a confined machine with no window, or with a probe still pending, having said why. */
+ bool ctxr_exec_os_may_start(void);
++/* The OS starts outside the window, so the secondaries must stay where they are. */
++bool ctxr_exec_one_cpu(void);
+ 
+ #endif
+diff --git a/src/fb.c b/src/fb.c
+--- a/src/fb.c
++++ b/src/fb.c
+@@ -84,14 +84,14 @@
+ };
+ 
+ static struct builtin_logo logo_128 = {
+-    {NULL, 128, 128},
++    {NULL, 400, 128},
+     LOGO_GZ_START(BUILTIN_LOGO, 128),
+     LOGO_GZ_END(BUILTIN_LOGO, 128),
+     false,
+ };
+ 
+ static struct builtin_logo logo_256 = {
+-    {NULL, 256, 256},
++    {NULL, 800, 256}, /* A name is wider than high */
+     LOGO_GZ_START(BUILTIN_LOGO, 256),
+     LOGO_GZ_END(BUILTIN_LOGO, 256),
+     false,
+@@ -556,10 +556,12 @@
+ 
+     if (payload_logo(&custom_128, &custom_256)) {
+         custom_logo = *logo;
+-        if (custom_logo.width == 256) {
++        if (custom_logo.height == 256) {
++            custom_logo.width = 256;
+             custom_logo.ptr = custom_256;
+             logo = &custom_logo;
+-        } else if (custom_logo.width == 128) {
++        } else if (custom_logo.height == 128) {
++            custom_logo.width = 128;
+             custom_logo.ptr = custom_128;
+             logo = &custom_logo;
+         } else {
+diff --git a/src/isp.c b/src/isp.c
+--- a/src/isp.c
++++ b/src/isp.c
+@@ -300,10 +300,12 @@
+         /* The J813 revision is not known yet; it is printed above. */
+         /*
+          * 27.0's ISP firmware moves the __TEXT/__DATA split but still ends at ISP_T8142_SEG_END
+-         * (J813 ADTs of both), which the segment check below still verifies. So does 27.2's.
++         * (J813 ADTs of both), which the segment check below still verifies. So does 27.2's,
++         * and 27.3 is held to the same check.
+          */
+         if (os_firmware.version != V26_6 && os_firmware.version != V26_6_2 &&
+-            os_firmware.version != V27_0 && os_firmware.version != V27_2) {
++            os_firmware.version != V27_0 && os_firmware.version != V27_2 &&
++            os_firmware.version != V27_3B) {
+             reason = "unsupported T8142 firmware";
+             goto out;
+         }
+diff --git a/src/kboot.c b/src/kboot.c
+--- a/src/kboot.c
++++ b/src/kboot.c
+@@ -4846,6 +4846,8 @@
+         return -1;
+     return dt_device_add_mem_region(path, mem_phandle, region_name);
+ }
++
++static const struct fw_version_info dcp_fw_27_3 = {V27_3B, "27.3", {27, 3, 0}, 3, ""};
+ 
+ static int dt_set_dcp_firmware(const char *alias)
+ {
+@@ -4880,6 +4882,11 @@
+         case V14_7:
+             compat = &fw_versions[V14_7];
+             break;
++        case V27_3B:
++            /* The T8142 image of the first 27.3 beta has the 27.3 method table (Linux
++             * dcp_methods_27_3), as the T6050 one does: see t6050_fw_27_3. */
++            compat = chip_id == T8142 ? &dcp_fw_27_3 : &os_firmware;
++            break;
+         default:
+             compat = &os_firmware;
+             break;
+diff --git a/src/main.c b/src/main.c
+--- a/src/main.c
++++ b/src/main.c
+@@ -486,7 +486,10 @@
+     // On idevice we need to always clear, because otherwise it looks scuffed on white devices
+     fb_init(!is_mac);
+     fb_display_logo();
+-#ifdef FB_SILENT_MODE
++#if defined(ESP_STAGE2)
++    /* Only the name. Whatever ends the start turns the text on, with everything said so far. */
++    fb_set_active(false);
++#elif defined(FB_SILENT_MODE)
+     fb_set_active(!cur_boot_args.video.display);
+ #else
+     fb_set_active(true);
+diff --git a/src/payload.c b/src/payload.c
+--- a/src/payload.c
++++ b/src/payload.c
+@@ -8,6 +8,8 @@
+ #include "assert.h"
+ #include "boot_options.h"
+ #include "chainload.h"
++#include "ctxr_exec.h"
++#include "malloc.h"
+ #include "display.h"
+ #include "firmware.h"
+ #include "heapblock.h"
+@@ -879,7 +881,20 @@
+             assert(val);
+             memcpy(var, chosen[i], val - chosen[i]);
+             var[val - chosen[i]] = 0; // Terminate var name
+-            if (kboot_set_chosen(var + 7, val + 1) < 0)
++            const char *value = val + 1;
++#ifdef ESP_STAGE2
++            if (!strcmp(var + 7, "bootargs") && ctxr_exec_os_may_start() && ctxr_exec_one_cpu()) {
++                static const char one[] = " nr_cpus=1";
++                size_t n = strlen(value);
++                char *with = malloc(n + sizeof(one));
++                if (!with)
++                    goto boot_failed;
++                memcpy(with, value, n);
++                memcpy(with + n, one, sizeof(one));
++                value = with;
++            }
++#endif
++            if (kboot_set_chosen(var + 7, value) < 0)
+                 printf("Failed to kboot set %s\n", var + 7);
+         }
+ 
+diff --git a/tools/verify_builtin_logo.py b/tools/verify_builtin_logo.py
+--- a/tools/verify_builtin_logo.py
++++ b/tools/verify_builtin_logo.py
+@@ -17,7 +17,7 @@
+         try:
+             stream = zlib.decompressobj(16 + zlib.MAX_WBITS)
+             pixels = stream.decompress(binary[offset:])
+-            if stream.eof and len(pixels) in (size * size * 4 for size in SIZES):
++            if stream.eof and len(pixels) >= min(SIZES) ** 2 * 4:
+                 logos.add(pixels)
+         except zlib.error:
+             pass

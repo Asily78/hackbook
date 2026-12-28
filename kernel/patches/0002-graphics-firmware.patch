@@ -1,0 +1,82 @@
+drm/aurora: accept the graphics firmware of macOS 27.3
+---
+diff --git a/drivers/gpu/drm/aurora/abi.rs b/drivers/gpu/drm/aurora/abi.rs
+--- a/drivers/gpu/drm/aurora/abi.rs
++++ b/drivers/gpu/drm/aurora/abi.rs
+@@ -181,6 +181,10 @@
+ 
+ /// Maps a parsed HAL300 `[major, minor, patch]` firmware version tuple to its ABI profile.
+ pub(crate) const fn hal300_profile_for_version(ver: [u32; 3]) -> &'static AbiProfile {
++    /* A beta of 27.3 counts as 27.2.98 and has the 27.3 layout. */
++    if ver[0] == 27 && ver[1] == 2 && ver[2] >= 98 {
++        return &PROFILE_HAL300_27_3;
++    }
+     match (ver[0], ver[1]) {
+         (27, 0 | 1) => &PROFILE_HAL300_27_0,
+         (maj, min) if maj > 27 || (maj == 27 && min > 2) => &PROFILE_HAL300_27_3,
+diff --git a/drivers/gpu/drm/aurora/fw_compat.rs b/drivers/gpu/drm/aurora/fw_compat.rs
+--- a/drivers/gpu/drm/aurora/fw_compat.rs
++++ b/drivers/gpu/drm/aurora/fw_compat.rs
+@@ -11,7 +11,8 @@
+ /// optionally NUL-terminated) from `/chosen` into `[major, minor, patch]`.
+ /// All-zero versions (`"0.0"` / `"0.0.0"`) are treated as unfilled placeholders.
+ pub(crate) fn parse_os_fw_version(raw: &[u8]) -> Option<[u32; 3]> {
+-    let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
++    /* The loader names a beta "27.3 beta": the release before the space decides the layout. */
++    let end = raw.iter().position(|&b| b == 0 || b == b' ').unwrap_or(raw.len());
+     let text = &raw[..end];
+     if text.is_empty() {
+         return None;
+diff --git a/drivers/gpu/drm/aurora/initdata.rs b/drivers/gpu/drm/aurora/initdata.rs
+--- a/drivers/gpu/drm/aurora/initdata.rs
++++ b/drivers/gpu/drm/aurora/initdata.rs
+@@ -600,6 +600,9 @@
+ const M5_HW_DATA_SIZE: usize = 0x2850;
+ const M5_27_3_HW_DATA_BANDS: &[(usize, usize, usize)] =
+     &[(0x0000, 0x2720, 0x00), (0x2720, 0x284c, 0x04)];
++/* J813 has no 8-byte insert at 0x267c, so the 27.3 word lands at 0x2718 there. It stays zero. */
++const J813_27_3_HW_DATA_BANDS: &[(usize, usize, usize)] =
++    &[(0x0000, 0x2718, 0x00), (0x2718, 0x284c, 0x04)];
+ const M5_27_3_HW_FORCED_IDLE_TIMEOUT_OFF: usize = 0x2720;
+ const M5_27_3_HW_FORCED_IDLE_TIMEOUT_MS: u32 = 5000;
+ 
+@@ -1044,6 +1047,7 @@
+     assert!(bands_valid(M5_27_2_POLICY_BANDS, M5_27_2_POLICY_SIZE));
+     assert!(bands_valid(M5_27_2_STATUS_CONFIG_BANDS, M5_27_2_STATUS_CONFIG_SIZE));
+     assert!(bands_valid(M5_27_3_HW_DATA_BANDS, M5_HW_DATA_SIZE));
++    assert!(bands_valid(J813_27_3_HW_DATA_BANDS, M5_HW_DATA_SIZE));
+     assert!(bands_valid(COMMON26_POLICY_BANDS_27_2, COMMON26_POLICY_SIZE_27_2));
+     assert!(bands_valid(COMMON26_STATUS_CONFIG_BANDS_27_2, COMMON26_STATUS_CONFIG_SIZE_27_2));
+ };
+@@ -1246,6 +1250,10 @@
+     }
+     for &(off, val) in board.hw_words {
+         put_u32(hw, off, val);
++    }
++    if j813 && !is_hal400 && !board.common26_graph && abi_id == FwAbiId::V27_3 && hw.len() >= M5_HW_DATA_SIZE
++    {
++        relocate_in_place(&mut hw[..M5_HW_DATA_SIZE], J813_27_3_HW_DATA_BANDS);
+     }
+     if !j813 && abi_id == FwAbiId::V27_3 && hw.len() >= M5_HW_DATA_SIZE {
+         relocate_in_place(&mut hw[..M5_HW_DATA_SIZE], M5_27_3_HW_DATA_BANDS);
+diff --git a/drivers/gpu/drm/aurora/shim.c b/drivers/gpu/drm/aurora/shim.c
+--- a/drivers/gpu/drm/aurora/shim.c
++++ b/drivers/gpu/drm/aurora/shim.c
+@@ -3145,8 +3145,15 @@
+ 	struct device_node *np = of_find_compatible_node(NULL, NULL, compat);
+ 	int ret = 0;
+ 
+-	if (np && of_device_is_available(np))
+-		ret = apple_drm_link_device(dev, np);
++	if (np && of_device_is_available(np)) {
++		/* Without the display driver the picture of the start stays */
++		typeof(&apple_drm_link_device) link = symbol_get(apple_drm_link_device);
++
++		if (link) {
++			ret = link(dev, np);
++			symbol_put(apple_drm_link_device);
++		}
++	}
+ 	of_node_put(np);
+ 	return ret;
+ #else

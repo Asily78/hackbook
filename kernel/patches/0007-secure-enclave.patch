@@ -1,0 +1,50 @@
+soc: apple: sep: only read the store that macOS shares
+
+And look for the disk where Android has it.
+---
+diff --git a/drivers/soc/apple/store_shim.c b/drivers/soc/apple/store_shim.c
+--- a/drivers/soc/apple/store_shim.c
++++ b/drivers/soc/apple/store_shim.c
+@@ -97,16 +97,20 @@
+ 	return open_as_kernel(path, O_RDONLY | O_LARGEFILE, 0);
+ }
+ 
++/*
++ * hackbook only ever reads this store: macOS keeps its own keys in it, and
++ * the enclave counts what was written. A write that was refused changes nothing.
++ */
+ void *sep_store_open_block(const char *path, int writable)
+ {
+-	struct file *f = open_as_kernel(path,
+-					writable ? O_RDWR | O_LARGEFILE : O_RDONLY | O_LARGEFILE,
+-					0);
++	struct file *f;
+ 
++	if (writable)
++		return NULL;
++	f = open_as_kernel(path, O_RDONLY | O_LARGEFILE, 0);
+ 	if (IS_ERR(f))
+ 		return NULL;
+-	if (!S_ISBLK(file_inode(f)->i_mode) ||
+-	    (writable && bdev_read_only(file_bdev(f)))) {
++	if (!S_ISBLK(file_inode(f)->i_mode)) {
+ 		filp_close(f, NULL);
+ 		return NULL;
+ 	}
+@@ -189,13 +193,14 @@
+ void *sep_store_open_internal_block(const char *label, int writable)
+ {
+ 	struct sep_store_partition part = { .label = label };
+-	char node[sizeof("/dev/") + BDEVNAME_SIZE];
++	char node[sizeof("/dev/block/") + BDEVNAME_SIZE];
+ 	struct file *f;
+ 
+ 	bus_for_each_drv(&platform_bus_type, NULL, &part, sep_store_find_on_ans);
+ 	if (!part.dev)
+ 		return NULL;
+-	snprintf(node, sizeof(node), "/dev/%s", dev_name(part.dev));
++	/* Where Android keeps its disks */
++	snprintf(node, sizeof(node), "/dev/block/%s", dev_name(part.dev));
+ 	f = sep_store_open_block(node, writable);
+ 	/* The node is only a name: what it opened must be the partition found. */
+ 	if (f && (file_bdev(f) != dev_to_bdev(part.dev) ||

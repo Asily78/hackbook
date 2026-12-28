@@ -1,0 +1,75 @@
+soc: apple: sep: connect the fingerprint sensor for a check
+
+Only its bus, power line and interrupt. Nothing is registered with the enclave.
+---
+diff --git a/drivers/soc/apple/shim.h b/drivers/soc/apple/shim.h
+--- a/drivers/soc/apple/shim.h
++++ b/drivers/soc/apple/shim.h
+@@ -406,6 +406,7 @@
+ 
+ /* Initrd attach and completion; sysfs removal drains the callback. */
+ bool sep_keystore_only(void);
++bool sep_sensor_check(void);
+ bool sep_keystore_user_bags(void);
+ int sep_complete_attach_register(struct device *dev, void *ctx,
+ 				int (*complete)(void *ctx));
+diff --git a/drivers/soc/apple/attach_shim.c b/drivers/soc/apple/attach_shim.c
+--- a/drivers/soc/apple/attach_shim.c
++++ b/drivers/soc/apple/attach_shim.c
+@@ -12,6 +12,16 @@
+ MODULE_PARM_DESC(keystore_only,
+ 	"Initrd attach: 1 = trusted keys only, 2 = also per-user key bags for a password unlock; defer persistent host state and Touch ID until complete_attach");
+ 
++static bool sensor_check;
++module_param(sensor_check, bool, 0444);
++MODULE_PARM_DESC(sensor_check,
++	"With keystore_only=1: also connect the fingerprint sensor, without registering it with the enclave. Nothing is written and no finger is read");
++
++bool sep_sensor_check(void)
++{
++	return sensor_check && keystore_only == 1;
++}
++
+ bool sep_keystore_only(void)
+ {
+ 	return keystore_only != 0;
+diff --git a/drivers/soc/apple/attach.rs b/drivers/soc/apple/attach.rs
+--- a/drivers/soc/apple/attach.rs
++++ b/drivers/soc/apple/attach.rs
+@@ -48,6 +48,7 @@
+ extern "C" {
+     fn sep_keystore_only() -> bool;
+     fn sep_keystore_user_bags() -> bool;
++    fn sep_sensor_check() -> bool;
+     fn sep_complete_attach_register(
+         dev: *mut c_void,
+         ctx: *mut c_void,
+@@ -61,6 +62,12 @@
+     unsafe { sep_keystore_only() }
+ }
+ 
++/// `sensor_check`: connect the sensor's bus, power line and interrupt only.
++pub(crate) fn sensor_check_requested() -> bool {
++    // SAFETY: the parameter is immutable after module loading.
++    unsafe { sep_sensor_check() }
++}
++
+ /// `keystore_only=2`: the initrd also unlocks per-user key bags, so that a
+ /// volume sealed to a user's password can open before the real root.
+ pub(crate) fn user_bags_requested() -> bool {
+diff --git a/drivers/soc/apple/sep.rs b/drivers/soc/apple/sep.rs
+--- a/drivers/soc/apple/sep.rs
++++ b/drivers/soc/apple/sep.rs
+@@ -3774,7 +3774,11 @@
+ 
+         let keystore_only = this.keystore_only.load(Relaxed);
+         let keystore_open = if keystore_only {
+-            this.run_keystore_bringup()
++            let open = this.run_keystore_bringup();
++            if attach::sensor_check_requested() {
++                this.attach_sensor();
++            }
++            open
+         } else {
+             this.run_bringup()
+         };

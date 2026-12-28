@@ -1,0 +1,4308 @@
+The Vulkan driver on Android
+
+agx3_pack_binary and its test are upstream change 2ae4e1a65f by Thomas Glanzmann.
+---
+diff --git a/src/aurora/compiler/agx3_lower_texture_publications.c b/src/aurora/compiler/agx3_lower_texture_publications.c
+--- a/src/aurora/compiler/agx3_lower_texture_publications.c
++++ b/src/aurora/compiler/agx3_lower_texture_publications.c
+@@ -954,15 +954,18 @@
+       struct scalar_publication available[AGX3_STAGING_HALFS / 4];
+       unsigned count = 0, reserved = 0;
+       agx_foreach_instr_in_block_safe(block, I) {
++         /* lod_mode shares its storage with the fields of other opcodes, and
++          * those may have fewer sources than src[1]. */
+          const bool lod_ok =
+-            compute
++            I->op == AGX_OPCODE_TEXTURE_SAMPLE && I->nr_srcs > 1 &&
++            (compute
+                ? (I->lod_mode == AGX_LOD_MODE_LOD_MIN &&
+                   I->src[1].type == AGX_INDEX_IMMEDIATE &&
+                   I->src[1].value == 0)
+                : (I->lod_mode == AGX_LOD_MODE_AUTO_LOD ||
+                   ((I->lod_mode == AGX_LOD_MODE_AUTO_LOD_BIAS ||
+                     I->lod_mode == AGX_LOD_MODE_LOD_MIN) &&
+-                   I->src[1].type == AGX_INDEX_IMMEDIATE));
++                   I->src[1].type == AGX_INDEX_IMMEDIATE)));
+          bool eligible =
+             I->op == AGX_OPCODE_TEXTURE_SAMPLE && !agx_texture_resource(I) &&
+             !I->agx3_tex_coords_staged && I->dim == (m5 ? AGX_DIM_3D : AGX_DIM_2D) && !I->query_lod &&
+diff --git a/src/aurora/compiler/agx3_pack_binary.c b/src/aurora/compiler/agx3_pack_binary.c
+--- a/src/aurora/compiler/agx3_pack_binary.c
++++ b/src/aurora/compiler/agx3_pack_binary.c
+@@ -17666,7 +17666,8 @@
+                agx_isa_is_agx3(enc) &&
+                ctx->stage == MESA_SHADER_FRAGMENT && sample_group_member &&
+                sample_group_members_remaining == 1 &&
+-               (quad_consumer_after_last_member ||
++               !(ctx->key->dev.emit_agx3d && I->query_lod) &&
++               (loop_depth > 0 || quad_consumer_after_last_member ||
+                 (ctx->key->dev.emit_agx3d && g17p_quad_op_after_group));
+             const bool sample_group_nonterminal = keep_quad_open ||
+                (g17p_sample_group && sample_group_member &&
+diff --git a/src/aurora/compiler/agx_liveness.c b/src/aurora/compiler/agx_liveness.c
+--- a/src/aurora/compiler/agx_liveness.c
++++ b/src/aurora/compiler/agx_liveness.c
+@@ -418,8 +418,8 @@
+       }
+    }
+ 
+-   /* Fast path when the dense block x SSA bitset slab stays bounded (~16 MiB
+-    * at the 1048576-word cap): precompute per-block gen/kill once, solve the
++   /* Fast path when the dense block x SSA bitset slab stays bounded (1 MiB
++    * at the 65536-word cap, beyond which walking the paths is faster): precompute per-block gen/kill once, solve the
+     * fixed-point with word-wide bitset ops (no per-iteration sparse bitset
+     * dup/merge/free or repeated instruction walks), then run a single final
+     * backwards pass per block to mark src.kill and populate sparse live sets.
+@@ -448,7 +448,7 @@
+       }
+ 
+       if (valid_indices &&
+-          (uint64_t)ctx->num_blocks * words > 1048576) {
++          (uint64_t)ctx->num_blocks * words > 65536) {
+          if (agx_compute_liveness_paths(ctx))
+             return;
+          valid_indices = false;
+diff --git a/src/aurora/compiler/agx_nir_lower_agx3b_combined_sampler.c b/src/aurora/compiler/agx_nir_lower_agx3b_combined_sampler.c
+--- a/src/aurora/compiler/agx_nir_lower_agx3b_combined_sampler.c
++++ b/src/aurora/compiler/agx_nir_lower_agx3b_combined_sampler.c
+@@ -111,8 +111,13 @@
+     * or bias would instead have to share SMP's immediate f29/f43 slot with
+     * that same operand, which is the collision agx3_emit_texture_sample()
+     * declines. */
++   /* The M5 backend keeps the constant level of these comparisons in a
++    * register (agx_optimizer_inline_imm()), so it is a runtime value too. */
++   const bool held_level = m5 && tex->is_shadow && (cube || tex->is_array) &&
++      !offset_array;
+    const bool register_level = tex->op == nir_texop_txl && level_src >= 0 &&
+-      !nir_src_is_const(tex->src[level_src].src);
++      (!nir_src_is_const(tex->src[level_src].src) ||
++       (held_level && !shadow_level_zero));
+    const bool register_bias = tex->op == nir_texop_txb && bias_src >= 0 &&
+       !nir_src_is_const(tex->src[bias_src].src);
+ 
+@@ -161,8 +166,7 @@
+        (cube &&
+         (tex->op != nir_texop_tex && tex->op != nir_texop_tg4 && !query_lod &&
+          !((!tex->is_shadow || shadow_level_zero ||
+-            (!cube_array && level_src >= 0 &&
+-             !nir_src_is_const(tex->src[level_src].src)) ||
++            (!cube_array && register_level) ||
+             (cube_array && register_level)) &&
+             tex->op == nir_texop_txl) &&
+          !(tex->op == nir_texop_txb &&
+diff --git a/src/aurora/compiler/agx_nir_opt_uniform_matmul.c b/src/aurora/compiler/agx_nir_opt_uniform_matmul.c
+--- a/src/aurora/compiler/agx_nir_opt_uniform_matmul.c
++++ b/src/aurora/compiler/agx_nir_opt_uniform_matmul.c
+@@ -26,6 +26,7 @@
+ 
+ #define MAX_BASIS 8
+ #define MAX_UEXPR 8192
++#define MIN_NODES 6
+ 
+ enum uexpr_kind {
+    UEXPR_ZERO = 0,
+@@ -487,6 +488,20 @@
+ opt_block(nir_block *block, unsigned ssa_alloc, struct hash_table *pm_cache,
+           bool preserve_scalar_dma)
+ {
++   /* Most blocks are too short for a matrix. Find out before allocating tables
++    * the size of the whole program. */
++   unsigned candidates = 0;
++   nir_foreach_instr(instr, block) {
++      if (instr->type != nir_instr_type_alu)
++         continue;
++      const nir_alu_instr *alu = nir_instr_as_alu(instr);
++      if (alu->def.num_components == 1 && alu->def.bit_size == 32 &&
++          alu->fp_math_ctrl == nir_fp_fast_math && ++candidates == MIN_NODES)
++         break;
++   }
++   if (candidates < MIN_NODES)
++      return false;
++
+    struct uexpr *pool = calloc(MAX_UEXPR, sizeof(*pool));
+    if (!pool)
+       return false;
+@@ -606,7 +621,7 @@
+ 
+    const unsigned nr_nodes = util_dynarray_num_elements(&nodes, nir_alu_instr *);
+    bool progress = false;
+-   if (nr_nodes < 6 || ctx.overflow)
++   if (nr_nodes < MIN_NODES || ctx.overflow)
+       goto cleanup;
+ 
+    /* Pass 2: group matched divergent affine nodes into weakly connected
+diff --git a/src/aurora/compiler/agx_optimizer.c b/src/aurora/compiler/agx_optimizer.c
+--- a/src/aurora/compiler/agx_optimizer.c
++++ b/src/aurora/compiler/agx_optimizer.c
+@@ -1087,6 +1087,17 @@
+           !(I->lod_mode == AGX_LOD_MODE_LOD_MIN &&
+             agx3_vertex_explicit_lod_stage(ctx->stage,
+                                            AGX_ISA_ENCODING_AGX3B)))
++         continue;
++      /* The M5 comparison of an array or a cube stages a level beside its
++       * layer or face, also from a register. g17p_sample_shape() counts on it. */
++      if (I->op == AGX_OPCODE_TEXTURE_SAMPLE && s == 1 && I->shadow &&
++          !I->offset && I->lod_mode == AGX_LOD_MODE_LOD_MIN &&
++          (I->dim == AGX_DIM_2D_ARRAY || I->dim == AGX_DIM_CUBE ||
++           I->dim == AGX_DIM_CUBE_ARRAY) &&
++          ctx->key->dev.encoding == AGX_ISA_ENCODING_AGX3C &&
++          !agx_is_g18g(&ctx->key->dev) &&
++          (def->dest[0].size == AGX_SIZE_16 ? _mesa_half_to_float(def->imm)
++                                            : uif(def->imm)) != 0.0f)
+          continue;
+       /* AGX3 sampler indices past 15 have only a register form. */
+       if (I->op == AGX_OPCODE_TEXTURE_SAMPLE && s == 4 &&
+@@ -1264,6 +1275,13 @@
+        I->dest[0].size != AGX_SIZE_32 &&
+        truth_table != AGX3_SEL_TT_AND && truth_table != AGX3_SEL_TT_OR &&
+        truth_table != AGX3_SEL_TT_XOR && truth_table != AGX3_SEL_TT_NOT)
++      return false;
++
++   /* M5 has the one-sided complements in half width too, but NAND, NOR and
++    * XNOR only word-wide. */
++   if (ctx->key && ctx->key->dev.encoding == AGX_ISA_ENCODING_AGX3C &&
++       I->dest[0].size != AGX_SIZE_32 &&
++       (truth_table == 0x1 || truth_table == 0x7 || truth_table == 0x9))
+       return false;
+ 
+    /* Remap operation to the appropriate one */
+diff --git a/src/aurora/compiler/agx_pressure_schedule.c b/src/aurora/compiler/agx_pressure_schedule.c
+--- a/src/aurora/compiler/agx_pressure_schedule.c
++++ b/src/aurora/compiler/agx_pressure_schedule.c
+@@ -4800,6 +4800,9 @@
+    }
+ 
+    const unsigned budget = dynamic ? agx3_register_budget(ctx) : 0;
++   /* Each call walks the whole program, and scheduling only reorders it. */
++   const signed fragment_budget =
++      (m5_fragment_ilp && !dynamic) ? (signed)agx3_register_budget(ctx) : 0;
+    const unsigned load_budget =
+       dynamic ? agx_ilp_effective_register_budget(ctx) : 0;
+    const signed g18_static_compute_cap =
+@@ -5637,7 +5640,7 @@
+        *   device loads within the shader's occupancy step so memory latency
+        *   overlaps instead of serializing one load at a time. */
+       const signed m5_frag_budget =
+-         (m5_fragment_ilp && !dynamic) ? (signed)agx3_register_budget(ctx) : 0;
++         (m5_fragment_ilp && !dynamic) ? fragment_budget : 0;
+       const bool m5_frag_spilling =
+          m5_fragment_ilp && !dynamic && m5_frag_budget > AGX_ILP_M5_OCCUPANCY_MARGIN &&
+          (program_ra_peak >= m5_frag_budget - AGX_ILP_M5_OCCUPANCY_MARGIN ||
+diff --git a/src/aurora/compiler/test/test-agx3-pack-binary.cpp b/src/aurora/compiler/test/test-agx3-pack-binary.cpp
+--- a/src/aurora/compiler/test/test-agx3-pack-binary.cpp
++++ b/src/aurora/compiler/test/test-agx3-pack-binary.cpp
+@@ -25627,7 +25627,104 @@
+                          want_bytes + want_len),
+              code.end());
+ }
++
++/* A fragment texture sample inside a loop executes across multiple iterations
++ * and must not terminate helper lanes (f156=0), even when it is the last
++ * static sample in the shader. Outside a loop the lone implicit sample still
++ * terminates helper lanes (f156=1). */
++TEST_F(AGX3PackBinary, FragmentSampleInLoopKeepsQuadOpen)
++{
++   const enum agx_chip chips[] = {AGX_CHIP_G17P, AGX_CHIP_G17S, AGX_CHIP_G18G};
++   for (enum agx_chip chip : chips) {
++      for (bool in_loop : {false, true}) {
++         SCOPED_TRACE(::testing::Message()
++                      << "chip=" << chip << " in_loop=" << in_loop);
++         const enum agx_isa_encoding enc =
++            chip == AGX_CHIP_G17P ? AGX_ISA_ENCODING_AGX3B
++                                  : AGX_ISA_ENCODING_AGX3C;
++         agx_builder *b = builder(enc);
++         b->shader->stage = MESA_SHADER_FRAGMENT;
++         agx_device_key_set_target(&key.dev, chip);
++         key.fs.ignore_tib_dependencies = true;
++         key.no_stop = true;
++
++         agx_block *entry = agx_start_block(b->shader);
++         agx_block *body = in_loop ? agx_test_block(b->shader) : entry;
++         agx_block *exit = in_loop ? agx_test_block(b->shader) : entry;
++
++         if (in_loop) {
++            b->shader->any_cf = true;
++            body->loop_header = true;
++            agx_block_add_successor(entry, body);
++            agx_block_add_successor(body, body);
++            agx_block_add_successor(body, exit);
+ 
++            b->cursor = agx_after_block(entry);
++            agx_begin_cf(b);
++            agx_if_fcmp(b, agx_immediate_f(0.0f), agx_immediate_f(0.0f), 1,
++                        AGX_FCOND_EQ, false, NULL);
++         }
++
++         b->cursor = agx_after_block(body);
++         agx_index dst = agx_register(16, AGX_SIZE_32);
++         dst.channels_m1 = 3;
++         agx_index coord = agx_register(8, AGX_SIZE_32);
++         coord.channels_m1 = 1;
++         coord.discard = !in_loop;
++         agx_instr *I = agx_texture_sample_to(
++            b, dst, coord, agx_immediate(0), agx_zero(), agx_immediate(0),
++            agx_zero(), agx_null(), AGX_DIM_2D, AGX_LOD_MODE_AUTO_LOD, 15,
++            false, false, false, AGX_GATHER_NONE, false);
++         I->mask = 15;
++
++         if (in_loop) {
++            agx_break_if_icmp(b, agx_register(4, AGX_SIZE_32),
++                              agx_immediate(0), 1, false, AGX_ICOND_UEQ, exit);
++            agx_jmp_exec_any(b, body);
++            agx_pop_exec(b, 1);
++            b->cursor = agx_after_block(exit);
++         }
++         agx_stop(b);
++
++         util_dynarray bin = UTIL_DYNARRAY_INIT;
++         ASSERT_TRUE(agx3_pack_binary(b->shader, &bin))
++            << agx3_last_pack_refusal();
++         if (key.dev.emit_agx3d) {
++            const char *why = NULL;
++            unsigned fail_off = 0;
++            ASSERT_TRUE(agx3_transcode_agx3d(&bin, 0, &why, &fail_off))
++               << (why ? why : "?");
++         }
++
++         const agx3_table *tbl =
++            chip == AGX_CHIP_G17P ? &agx3b_table
++            : chip == AGX_CHIP_G18G ? &agx3d_table
++                                    : &agx3c_table;
++         const auto *code = static_cast<const uint8_t *>(bin.data);
++         unsigned smps = 0;
++         for (size_t off = 0; off < bin.size;) {
++            const char *disp = NULL;
++            const signed len =
++               chip == AGX_CHIP_G17P
++                  ? agx3b_instr_length(code + off, bin.size - off, &disp)
++               : chip == AGX_CHIP_G18G
++                  ? agx3d_instr_length(code + off, bin.size - off, &disp)
++                  : agx3c_instr_length(code + off, bin.size - off, &disp);
++            ASSERT_GT(len, 0);
++            uint64_t f[AGX3_MAX_FIELDS] = {};
++            if (agx3_decode(tbl, code + off, (unsigned)len, AGX3_MN_smp, f) >=
++                0) {
++               EXPECT_EQ(f[156], in_loop ? 0u : 1u);
++               smps++;
++            }
++            off += (unsigned)len;
++         }
++         EXPECT_EQ(smps, 1u);
++         util_dynarray_fini(&bin);
++      }
++   }
++}
++
+ /* On G18G compute/fragment shaders with both texture reads and image writes,
+  * image writes start at AGX3_G18G_READ_STAGING_LIMIT (80). When texture-read
+  * staging reaches past half 80 (e.g. a texelFetch on slot 1 with coord_base
+diff --git a/src/aurora/vulkan/hk_android.c b/src/aurora/vulkan/hk_android.c
+new file mode 100644
+--- /dev/null
++++ b/src/aurora/vulkan/hk_android.c
+@@ -0,0 +1,396 @@
++/*
++ * Copyright 2025 Google LLC
++ * SPDX-License-Identifier: MIT
++ */
++
++#include "hk_android.h"
++
++#include "hk_device.h"
++#include "hk_image.h"
++#include "util/os_file.h"
++#include "drm-uapi/drm_fourcc.h"
++
++#include "vndk/hardware_buffer.h"
++#include "vulkan/vk_android_native_buffer.h"
++
++#include "vk_alloc.h"
++#include "vk_android.h"
++#include "vk_device_memory.h"
++#include "vk_util.h"
++
++bool
++hk_android_is_gralloc_image(const VkImageCreateInfo *pCreateInfo)
++{
++   vk_foreach_struct_const(sType, ext, pCreateInfo->pNext) {
++      switch ((uint32_t)sType) {
++      case VK_STRUCTURE_TYPE_NATIVE_BUFFER_ANDROID:
++         return true;
++      case VK_STRUCTURE_TYPE_IMAGE_SWAPCHAIN_CREATE_INFO_KHR: {
++         const VkImageSwapchainCreateInfoKHR *swapchain_info = ext;
++         if (swapchain_info->swapchain != VK_NULL_HANDLE)
++            return true;
++         break;
++      }
++      case VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO: {
++         const VkExternalMemoryImageCreateInfo *external_info = ext;
++         if (external_info->handleTypes &
++             VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID)
++            return true;
++         break;
++      }
++      default:
++         break;
++      }
++   }
++   return false;
++}
++
++static inline uint32_t
++hk_android_get_fd_mem_type_bits(VkDevice dev_handle, int dma_buf_fd)
++{
++   VK_FROM_HANDLE(vk_device, dev, dev_handle);
++
++   VkMemoryFdPropertiesKHR fd_props = {
++      .sType = VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR,
++   };
++   VkResult result = dev->dispatch_table.GetMemoryFdPropertiesKHR(
++      dev_handle, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, dma_buf_fd,
++      &fd_props);
++   return result == VK_SUCCESS ? fd_props.memoryTypeBits : 0;
++}
++
++static VkResult
++hk_android_get_image_mem_reqs(VkDevice dev_handle, VkImage img_handle,
++                                 int dma_buf_fd,
++                                 VkMemoryRequirements *out_mem_reqs)
++{
++   VK_FROM_HANDLE(vk_device, dev, dev_handle);
++   VkMemoryRequirements mem_reqs;
++
++   dev->dispatch_table.GetImageMemoryRequirements(dev_handle, img_handle,
++                                                  &mem_reqs);
++
++   const uint32_t fd_mem_type_bits =
++      hk_android_get_fd_mem_type_bits(dev_handle, dma_buf_fd);
++
++   if (!(mem_reqs.memoryTypeBits & fd_mem_type_bits)) {
++      return vk_errorf(dev, VK_ERROR_INVALID_EXTERNAL_HANDLE,
++                          "No compatible mem type: img req (%u), fd req (%u)",
++                          mem_reqs.memoryTypeBits, fd_mem_type_bits);
++   }
++
++   mem_reqs.memoryTypeBits &= fd_mem_type_bits;
++   *out_mem_reqs = mem_reqs;
++
++   return VK_SUCCESS;
++}
++
++static VkResult
++hk_android_get_buffer_mem_reqs(VkDevice dev_handle, VkBuffer buf_handle,
++                                  int dma_buf_fd,
++                                  VkMemoryRequirements *out_mem_reqs)
++{
++   VK_FROM_HANDLE(vk_device, dev, dev_handle);
++   VkMemoryRequirements mem_reqs;
++
++   dev->dispatch_table.GetBufferMemoryRequirements(dev_handle, buf_handle,
++                                                   &mem_reqs);
++
++   const uint32_t fd_mem_type_bits =
++      hk_android_get_fd_mem_type_bits(dev_handle, dma_buf_fd);
++
++   if (!(mem_reqs.memoryTypeBits & fd_mem_type_bits)) {
++      return vk_errorf(dev, VK_ERROR_INVALID_EXTERNAL_HANDLE,
++                          "No compatible mem type: buf req (%u), fd req (%u)",
++                          mem_reqs.memoryTypeBits, fd_mem_type_bits);
++   }
++
++   mem_reqs.memoryTypeBits &= fd_mem_type_bits;
++   *out_mem_reqs = mem_reqs;
++
++   return VK_SUCCESS;
++}
++
++static VkResult
++hk_android_anb_init(struct hk_device *dev,
++                       const VkImageCreateInfo *create_info,
++                       struct hk_image *img)
++{
++   VkResult result;
++
++   VkImageDrmFormatModifierExplicitCreateInfoEXT mod_info;
++   VkSubresourceLayout layouts[HK_MAX_PLANES];
++   assert(vk_find_struct_const(create_info->pNext, NATIVE_BUFFER_ANDROID));
++   result = vk_android_get_anb_layout(create_info, &mod_info, layouts,
++                                      HK_MAX_PLANES);
++   if (result != VK_SUCCESS)
++      return result;
++
++   mod_info.pNext = create_info->pNext;
++   const VkExternalMemoryImageCreateInfo external_info = {
++      .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
++      .pNext = &mod_info,
++      .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
++   };
++
++   VkImageCreateInfo local_create = *create_info;
++   local_create.pNext = &external_info;
++   return hk_image_setup(dev, img, &local_create);
++}
++
++VkResult
++hk_android_create_gralloc_image(VkDevice device,
++                                   const VkImageCreateInfo *pCreateInfo,
++                                   const VkAllocationCallbacks *pAllocator,
++                                   VkImage *pImage)
++{
++   VK_FROM_HANDLE(hk_device, dev, device);
++   VkResult result;
++
++   struct hk_image *img =
++      vk_image_create(&dev->vk, pCreateInfo, pAllocator, sizeof(*img));
++   if (!img)
++      return vk_error(dev, VK_ERROR_OUT_OF_HOST_MEMORY);
++
++   if (!vk_image_is_android_native_buffer(&img->vk)) {
++      result = vk_android_init_deferred_image(&dev->vk, &img->vk, pCreateInfo,
++                                              pAllocator);
++      if (result != VK_SUCCESS) {
++         vk_image_destroy(&dev->vk, pAllocator, &img->vk);
++         return vk_error(dev, result);
++      }
++
++      *pImage = hk_image_to_handle(img);
++      return VK_SUCCESS;
++   }
++
++   VkImageCreateInfo create_info = *pCreateInfo;
++   create_info.tiling = img->vk.tiling =
++      VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT;
++
++   result = hk_android_anb_init(dev, &create_info, img);
++   if (result != VK_SUCCESS) {
++      vk_image_destroy(&dev->vk, pAllocator, &img->vk);
++      return vk_error(dev, result);
++   }
++
++   VkImage img_handle = hk_image_to_handle(img);
++   result = vk_android_import_anb(&dev->vk, &create_info, pAllocator, &img->vk);
++   if (result != VK_SUCCESS) {
++      dev->vk.dispatch_table.DestroyImage(device, img_handle, pAllocator);
++      return vk_error(dev, result);
++   }
++
++   *pImage = img_handle;
++
++   return VK_SUCCESS;
++}
++
++VkResult
++hk_android_get_wsi_memory(struct hk_device *dev,
++                             const VkBindImageMemoryInfo *bind_info,
++                             VkDeviceMemory *out_mem_handle)
++{
++   VK_FROM_HANDLE(hk_image, img, bind_info->image);
++   VkImageCreateInfo *create_info = img->vk.android_deferred_create_info;
++   VkResult result;
++
++   assert(create_info);
++
++   const VkNativeBufferANDROID *anb =
++      vk_find_struct_const(bind_info->pNext, NATIVE_BUFFER_ANDROID);
++
++   /* Inject ANB into the deferred pNext chain to leverage the existing common
++    * Android helper vk_android_get_anb_layout, which could be refactored to
++    * take ANB directly instead.
++    */
++   VkNativeBufferANDROID local_anb = *anb;
++   local_anb.pNext = create_info->pNext;
++   create_info->pNext = &local_anb;
++   result = hk_android_anb_init(dev, create_info, img);
++   if (result != VK_SUCCESS)
++      return result;
++
++   result =
++      vk_android_import_anb_memory(&dev->vk, &img->vk, anb, &dev->vk.alloc);
++   if (result != VK_SUCCESS)
++      return result;
++
++   *out_mem_handle = img->vk.anb_memory;
++
++   return VK_SUCCESS;
++}
++
++static VkResult
++hk_android_ahb_image_init(struct hk_device *dev, struct AHardwareBuffer *ahb,
++                             struct hk_image *img)
++{
++   VkResult result;
++
++   assert(img->vk.android_deferred_create_info);
++
++   VkImageDrmFormatModifierExplicitCreateInfoEXT mod_info;
++   VkSubresourceLayout layouts[HK_MAX_PLANES];
++   result =
++      vk_android_get_ahb_layout(ahb, &mod_info, layouts, HK_MAX_PLANES);
++   if (result != VK_SUCCESS)
++      return result;
++   __vk_append_struct(img->vk.android_deferred_create_info, &mod_info);
++
++   VkExternalMemoryImageCreateInfo external_info = {
++      .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
++      .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
++   };
++   __vk_append_struct(img->vk.android_deferred_create_info, &external_info);
++
++   result = hk_image_setup(dev, img, img->vk.android_deferred_create_info);
++   if (result != VK_SUCCESS)
++      return result;
++
++   return VK_SUCCESS;
++}
++
++static VkResult
++hk_android_import_ahb_memory(VkDevice device,
++                                const VkMemoryAllocateInfo *pAllocateInfo,
++                                struct AHardwareBuffer *ahb,
++                                const VkAllocationCallbacks *pAllocator,
++                                VkDeviceMemory *pMemory)
++{
++   VK_FROM_HANDLE(vk_device, dev, device);
++   const native_handle_t *handle = AHardwareBuffer_getNativeHandle(ahb);
++   assert(handle && handle->numFds > 0);
++   int dma_buf_fd = handle->data[0];
++   VkResult result;
++
++   VkImage img_handle = VK_NULL_HANDLE;
++   VkBuffer buf_handle = VK_NULL_HANDLE;
++   VkMemoryRequirements mem_reqs;
++
++   /* Fix allocationSize and memoryTypeIndex. */
++   const VkMemoryDedicatedAllocateInfo *dedicated_info = vk_find_struct_const(
++      pAllocateInfo->pNext, MEMORY_DEDICATED_ALLOCATE_INFO);
++   if (dedicated_info && dedicated_info->image != VK_NULL_HANDLE) {
++      img_handle = dedicated_info->image;
++      VK_FROM_HANDLE(hk_image, img, img_handle);
++      result = hk_android_ahb_image_init(container_of(dev, struct hk_device, vk), ahb, img);
++      if (result == VK_SUCCESS) {
++         result = hk_android_get_image_mem_reqs(device, img_handle,
++                                                   dma_buf_fd, &mem_reqs);
++      }
++   } else if (dedicated_info && dedicated_info->buffer != VK_NULL_HANDLE) {
++      buf_handle = dedicated_info->buffer;
++      result = hk_android_get_buffer_mem_reqs(device, buf_handle, dma_buf_fd,
++                                                 &mem_reqs);
++      if (result == VK_SUCCESS &&
++          pAllocateInfo->allocationSize > mem_reqs.size) {
++         /* For AHB VkBuffer import, the allocationSize comes from the raw
++          * external AHB props query and it can be larger than the underlying
++          * buffer memory requirement. So we must respect the allocationSize
++          * for the actual mem import to support mapping the whole AHB size,
++          * and the dedicated buffer info has to be stripped to obey the spec.
++          */
++         mem_reqs.size = pAllocateInfo->allocationSize;
++         buf_handle = VK_NULL_HANDLE;
++      }
++   } else {
++      mem_reqs.size = pAllocateInfo->allocationSize;
++      mem_reqs.memoryTypeBits =
++         hk_android_get_fd_mem_type_bits(device, dma_buf_fd);
++      result = mem_reqs.memoryTypeBits ? VK_SUCCESS
++                                       : VK_ERROR_INVALID_EXTERNAL_HANDLE;
++   }
++   if (result != VK_SUCCESS)
++      return result;
++
++   /* Override to a compatible memory type if needed. */
++   uint32_t mem_type_index = pAllocateInfo->memoryTypeIndex;
++   if (!((1 << mem_type_index) & mem_reqs.memoryTypeBits))
++      mem_type_index = ffs(mem_reqs.memoryTypeBits) - 1;
++
++   int dup_fd = os_dupfd_cloexec(dma_buf_fd);
++   if (dup_fd < 0) {
++      return (errno == EMFILE) ? VK_ERROR_TOO_MANY_OBJECTS
++                               : VK_ERROR_OUT_OF_HOST_MEMORY;
++   }
++
++   /* Always chain dedicated info for simplicity, since the spec allows both
++    * image and buffer to be VK_NULL_HANDLE.
++    */
++   const VkMemoryDedicatedAllocateInfo local_dedicated_info = {
++      .sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO,
++      .image = img_handle,
++      .buffer = buf_handle,
++   };
++   const VkImportMemoryFdInfoKHR fd_info = {
++      .sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR,
++      .pNext = &local_dedicated_info,
++      .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
++      .fd = dup_fd,
++   };
++   const VkMemoryAllocateInfo alloc_info = {
++      .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
++      .pNext = &fd_info,
++      .allocationSize = mem_reqs.size,
++      .memoryTypeIndex = mem_type_index,
++   };
++   result = dev->dispatch_table.AllocateMemory(device, &alloc_info, pAllocator,
++                                               pMemory);
++   if (result != VK_SUCCESS)
++      close(dup_fd);
++
++   return result;
++}
++
++bool
++hk_android_is_ahb_memory(const VkMemoryAllocateInfo *pAllocateInfo)
++{
++   vk_foreach_struct_const(sType, ext, pAllocateInfo->pNext) {
++      switch (sType) {
++      case VK_STRUCTURE_TYPE_IMPORT_ANDROID_HARDWARE_BUFFER_INFO_ANDROID:
++         return true;
++      case VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO:
++         return ((const VkExportMemoryAllocateInfo *)ext)->handleTypes ==
++                VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID;
++      default:
++         break;
++      }
++   }
++   return false;
++}
++
++VkResult
++hk_android_allocate_ahb_memory(VkDevice device,
++                                  const VkMemoryAllocateInfo *pAllocateInfo,
++                                  const VkAllocationCallbacks *pAllocator,
++                                  VkDeviceMemory *pMemory)
++{
++   VK_FROM_HANDLE(vk_device, dev, device);
++   struct AHardwareBuffer *ahb;
++   VkResult result;
++
++   const VkImportAndroidHardwareBufferInfoANDROID *ahb_info =
++      vk_find_struct_const(pAllocateInfo->pNext,
++                           IMPORT_ANDROID_HARDWARE_BUFFER_INFO_ANDROID);
++   if (ahb_info) {
++      ahb = ahb_info->buffer;
++      AHardwareBuffer_acquire(ahb);
++   } else {
++      ahb = vk_alloc_ahardware_buffer(pAllocateInfo);
++      if (!ahb)
++         return vk_error(dev, VK_ERROR_OUT_OF_HOST_MEMORY);
++   }
++
++   result = hk_android_import_ahb_memory(device, pAllocateInfo, ahb,
++                                            pAllocator, pMemory);
++   if (result != VK_SUCCESS) {
++      AHardwareBuffer_release(ahb);
++      return vk_error(dev, result);
++   }
++
++   VK_FROM_HANDLE(vk_device_memory, mem, *pMemory);
++   assert(!mem->ahardware_buffer);
++   mem->ahardware_buffer = ahb;
++
++   return VK_SUCCESS;
++}
+diff --git a/src/aurora/vulkan/hk_android.h b/src/aurora/vulkan/hk_android.h
+new file mode 100644
+--- /dev/null
++++ b/src/aurora/vulkan/hk_android.h
+@@ -0,0 +1,81 @@
++/*
++ * Copyright 2025 Google LLC
++ * SPDX-License-Identifier: MIT
++ */
++
++#ifndef HK_ANDROID_H
++#define HK_ANDROID_H
++
++#include <stdbool.h>
++
++#include "util/detect_os.h"
++#include "vulkan/vulkan.h"
++
++struct hk_device;
++
++struct hk_image;
++
++VkResult hk_image_setup(struct hk_device *dev, struct hk_image *image,
++                        const VkImageCreateInfo *pCreateInfo);
++
++#ifdef VK_USE_PLATFORM_ANDROID_KHR
++
++bool hk_android_is_gralloc_image(const VkImageCreateInfo *pCreateInfo);
++
++VkResult hk_android_create_gralloc_image(
++   VkDevice device, const VkImageCreateInfo *pCreateInfo,
++   const VkAllocationCallbacks *pAllocator, VkImage *pImage);
++
++VkResult hk_android_get_wsi_memory(struct hk_device *dev,
++                                      const VkBindImageMemoryInfo *bind_info,
++                                      VkDeviceMemory *out_mem_handle);
++
++bool hk_android_is_ahb_memory(const VkMemoryAllocateInfo *pAllocateInfo);
++
++VkResult hk_android_allocate_ahb_memory(
++   VkDevice device, const VkMemoryAllocateInfo *pAllocateInfo,
++   const VkAllocationCallbacks *pAllocator, VkDeviceMemory *pMemory);
++
++#else /* VK_USE_PLATFORM_ANDROID_KHR */
++
++static inline bool
++hk_android_is_gralloc_image(const VkImageCreateInfo *pCreateInfo)
++{
++   return false;
++}
++
++static inline VkResult
++hk_android_create_gralloc_image(VkDevice device,
++                                   const VkImageCreateInfo *pCreateInfo,
++                                   const VkAllocationCallbacks *pAllocator,
++                                   VkImage *pImage)
++{
++   return VK_ERROR_FEATURE_NOT_PRESENT;
++}
++
++static inline VkResult
++hk_android_get_wsi_memory(struct hk_device *dev,
++                             const VkBindImageMemoryInfo *bind_info,
++                             VkDeviceMemory *out_mem_handle)
++{
++   return VK_ERROR_FEATURE_NOT_PRESENT;
++}
++
++static inline bool
++hk_android_is_ahb_memory(const VkMemoryAllocateInfo *pAllocateInfo)
++{
++   return false;
++}
++
++static inline VkResult
++hk_android_allocate_ahb_memory(VkDevice device,
++                                  const VkMemoryAllocateInfo *pAllocateInfo,
++                                  const VkAllocationCallbacks *pAllocator,
++                                  VkDeviceMemory *pMemory)
++{
++   return VK_ERROR_FEATURE_NOT_PRESENT;
++}
++
++#endif /* VK_USE_PLATFORM_ANDROID_KHR */
++
++#endif /* HK_ANDROID_H */
+diff --git a/src/aurora/vulkan/hk_buffer.c b/src/aurora/vulkan/hk_buffer.c
+--- a/src/aurora/vulkan/hk_buffer.c
++++ b/src/aurora/vulkan/hk_buffer.c
+@@ -5,6 +5,7 @@
+  * SPDX-License-Identifier: MIT
+  */
+ #include "hk_buffer.h"
++#include "vk_android.h"
+ #include "hk_acceleration_structure.h"
+ 
+ #include <errno.h>
+@@ -843,6 +844,12 @@
+       pExternalBufferProperties->externalMemoryProperties =
+          hk_dma_buf_mem_props;
+       return;
++#ifdef VK_USE_PLATFORM_ANDROID_KHR
++   case VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID:
++      vk_android_get_ahb_buffer_properties(physicalDevice, pExternalBufferInfo,
++                                           pExternalBufferProperties);
++      return;
++#endif
+    case VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT: {
+       VK_FROM_HANDLE(hk_physical_device, pdev, physicalDevice);
+       if (!pdev->vk.supported_extensions.EXT_external_memory_host)
+diff --git a/src/aurora/vulkan/hk_cmd_buffer.h b/src/aurora/vulkan/hk_cmd_buffer.h
+--- a/src/aurora/vulkan/hk_cmd_buffer.h
++++ b/src/aurora/vulkan/hk_cmd_buffer.h
+@@ -302,6 +302,10 @@
+          float line_stipple_vp[4];     /* scale_x, scale_y, trans_x, trans_y */
+          uint32_t line_stipple_flags;  /* bit 0: depth_clip, 1: neg1_to_1, 2: even_width */
+          uint32_t _pad_line_stipple;
++
++         /* Secondary poly_vertex_params pointer for chained conservative
++          * rasterization (user GS rast_sw or compute mesh -> conservative GS). */
++         uint64_t conservative_vp;
+ 
+          /* Vertex attribute base addresses, indexed by compacted slot. */
+          uint64_t attrib_base[AGX_MAX_VBUFS];
+@@ -2216,6 +2220,15 @@
+    uint32_t lazy_fs_root_size;
+ 
+    bool generate_primitive_id;
++
++   /* Chained conservative overestimate passthrough GS for user triangle GS
++    * (and compute mesh shaders). When non-NULL, hk_bound_hw_vs() returns its
++    * rasterization variant and pre-graphics feeds it via conservative_stage2_*. */
++   struct hk_api_shader *conservative_gs;
++   uint64_t conservative_stage1_vp;
++   uint64_t conservative_stage1_gp;
++   struct agx_ptr conservative_stage2_vp;
++   struct agx_ptr conservative_stage2_gp;
+ 
+    /* Tessellation state */
+    struct {
+@@ -5907,6 +5920,9 @@
+    if (!gs)
+       return input_prims;
+ 
++   if (gfx->conservative_gs)
++      return UINT64_MAX;
++
+    const uint64_t max_out =
+       hk_gs_max_output_primitives(&gs->variants[HK_GS_VARIANT_COUNT].info.gs);
+    if (max_out == UINT64_MAX)
+@@ -5934,6 +5950,11 @@
+    struct hk_api_shader *gs = gfx->shaders[MESA_SHADER_GEOMETRY];
+    struct hk_api_shader *mesh = gfx->shaders[MESA_SHADER_MESH];
+ 
++   /* A chained conservative passthrough GS rasterizes the dilated triangles
++    * emitted after a user geometry shader or compute mesh shader. */
++   if (gfx->conservative_gs)
++      return &gfx->conservative_gs->variants[HK_GS_VARIANT_RAST];
++
+    /* A mesh pipeline has no vertex, tessellation or geometry stage; its
+     * native mesh variant is the hardware vertex program. */
+    if (mesh)
+@@ -8480,3 +8501,31 @@
+  * hk_cmd_buffer.c. */
+ VkBufferMemoryBarrier2 *hk_lower_range_barriers(const VkDependencyInfo *in,
+                                                 VkDependencyInfo *out);
++
++/* Half-pixel dilation in NDC plus 1/256 px subpixel rounding margin for
++ * VK_CONSERVATIVE_RASTERIZATION_MODE_OVERESTIMATE_EXT. A pixel touching a
++ * bottom/right triangle edge has its pixel center exactly 0.5 px outside the
++ * original edge; exact 0.5 px dilation (1 / |viewport| in NDC) places the
++ * dilated edge directly on that pixel center, where the top-left fill rule
++ * excludes it (and 8-bit subpixel snapping can round inward). Adding 1/256 px
++ * (1/128 in NDC) keeps the pixel center strictly inside while staying well
++ * within primitiveOverestimationSize = 0.5. */
++static inline float
++hk_conservative_ndc_half_px(float viewport_extent)
++{
++   const float abs_extent = fabsf(viewport_extent);
++   return abs_extent > 0.0f ? ((1.0f + (1.0f / 128.0f)) / abs_extent) : 0.0f;
++}
++
++/* CULL bit 15 ("Primitive MSAA") selects 1x pixel-center rasterization
++ * broadcast to all samples in a multisampled target. Required for Bresenham
++ * lines and for VK_CONSERVATIVE_RASTERIZATION_MODE_OVERESTIMATE_EXT so
++ * conservatively covered pixels have full sample coverage before pSampleMask
++ * and shader SampleMask are applied. */
++static inline bool
++hk_primitive_msaa_enable(enum agx_object_type object_type,
++                         bool bresenham_line, bool conservative_rast)
++{
++   return (object_type == AGX_OBJECT_TYPE_LINE && bresenham_line) ||
++          conservative_rast;
++}
+diff --git a/src/aurora/vulkan/hk_cmd_draw.c b/src/aurora/vulkan/hk_cmd_draw.c
+--- a/src/aurora/vulkan/hk_cmd_draw.c
++++ b/src/aurora/vulkan/hk_cmd_draw.c
+@@ -4412,6 +4412,8 @@
+    if (dyn->rs.rasterizer_discard_enable ||
+        dyn->rs.cull_mode == VK_CULL_MODE_FRONT_AND_BACK ||
+        dyn->rs.polygon_mode != VK_POLYGON_MODE_FILL ||
++       dyn->rs.conservative_mode !=
++          VK_CONSERVATIVE_RASTERIZATION_MODE_DISABLED_EXT ||
+        dyn->ms.alpha_to_coverage_enable || dyn->cb.logic_op_enable ||
+        (dyn->ms.sample_mask & BITFIELD_MASK(samples)) != BITFIELD_MASK(samples))
+       return;
+@@ -9931,7 +9933,8 @@
+ hk_rast_prim(struct hk_cmd_buffer *cmd)
+ {
+    struct hk_graphics_state *gfx = &cmd->state.gfx;
+-   struct hk_api_shader *gs = gfx->shaders[MESA_SHADER_GEOMETRY];
++   struct hk_api_shader *gs =
++      gfx->conservative_gs ?: gfx->shaders[MESA_SHADER_GEOMETRY];
+    struct vk_dynamic_graphics_state *dyn = &cmd->vk.dynamic_graphics_state;
+ 
+    if (gs != NULL) {
+@@ -9973,6 +9976,17 @@
+    poly_geometry_params_init(&params, mode, wg_size);
+ 
+    params.flat_outputs = fs->info.fs.interp.flat;
++   {
++      const struct vk_dynamic_graphics_state *dyn =
++         &cmd->vk.dynamic_graphics_state;
++      if (dyn->rs.conservative_mode ==
++             VK_CONSERVATIVE_RASTERIZATION_MODE_OVERESTIMATE_EXT &&
++          dyn->vp.viewport_count > 0) {
++         const VkViewport *vp = &dyn->vp.viewports[0];
++         params.conservative_ndc_half_x = hk_conservative_ndc_half_px(vp->width);
++         params.conservative_ndc_half_y = hk_conservative_ndc_half_px(vp->height);
++      }
++   }
+ 
+    if (gfx->xfb_enabled) {
+       for (unsigned i = 0; i < ARRAY_SIZE(gfx->xfb); ++i) {
+@@ -10274,8 +10288,9 @@
+ }
+ 
+ static struct agx_draw
+-hk_draw_without_restart(struct hk_cmd_buffer *cmd, struct agx_draw draw,
+-                        uint32_t draw_count)
++hk_draw_without_restart_ex(struct hk_cmd_buffer *cmd, struct agx_draw draw,
++                           uint32_t draw_count, enum mesa_prim prim,
++                           uint32_t restart_index)
+ {
+    struct vk_dynamic_graphics_state *dyn = &cmd->vk.dynamic_graphics_state;
+ 
+@@ -10284,9 +10299,6 @@
+    /* The unroll kernel assumes an indirect draw. Synthesize one if needed */
+    draw = hk_draw_as_indexed_indirect(cmd, draw);
+ 
+-   /* Next, we unroll the index buffer used by the indirect draw */
+-   enum mesa_prim prim = vk_topology_to_mesa(dyn->ia.primitive_topology);
+-
+    assert(draw_count == 1 && "TODO: multidraw");
+ 
+    uint64_t out_draw =
+@@ -10299,7 +10311,7 @@
+          .index_buffer = draw.index_buffer,
+          .in_draw = draw.b.ptr,
+          .out_draw = out_draw,
+-         .restart_index = dyn->ia.primitive_restart_index,
++         .restart_index = restart_index,
+          .index_buffer_size_el = agx_draw_index_range_el(draw),
+          .index_size_log2 = draw.index_size,
+          .verts_per_patch = dyn->ts.patch_control_points,
+@@ -10318,7 +10330,7 @@
+          .in_draw = draw.b.ptr,
+          .out_draw = out_draw,
+          .max_draws = 1 /* TODO: MDI */,
+-         .restart_index = dyn->ia.primitive_restart_index,
++         .restart_index = restart_index,
+          .index_buffer_size_el = agx_draw_index_range_el(draw),
+          .index_size_log2 = draw.index_size,
+          .flatshade_first =
+@@ -10340,6 +10352,16 @@
+                                     false /* restart */);
+ }
+ 
++static struct agx_draw
++hk_draw_without_restart(struct hk_cmd_buffer *cmd, struct agx_draw draw,
++                        uint32_t draw_count)
++{
++   struct vk_dynamic_graphics_state *dyn = &cmd->vk.dynamic_graphics_state;
++   return hk_draw_without_restart_ex(
++      cmd, draw, draw_count, vk_topology_to_mesa(dyn->ia.primitive_topology),
++      dyn->ia.primitive_restart_index);
++}
++
+ static struct hk_cs *
+ hk_refresh_pre_gfx_cs(struct hk_cmd_buffer *cmd, struct hk_cs *cs)
+ {
+@@ -10378,6 +10400,51 @@
+    return u_reduced_prim(in_prim) == MESA_PRIM_LINES;
+ }
+ 
++static inline bool
++hk_conservative_rast_user_gs_active(const struct hk_cmd_buffer *cmd)
++{
++   const struct hk_graphics_state *gfx = &cmd->state.gfx;
++   const struct vk_dynamic_graphics_state *dyn =
++      &cmd->vk.dynamic_graphics_state;
++   if (cmd->in_meta ||
++       dyn->rs.conservative_mode !=
++          VK_CONSERVATIVE_RASTERIZATION_MODE_OVERESTIMATE_EXT ||
++       dyn->rs.polygon_mode != VK_POLYGON_MODE_FILL)
++      return false;
++
++   struct hk_api_shader *gs = gfx->shaders[MESA_SHADER_GEOMETRY];
++   if (!gs || gs->is_passthrough)
++      return false;
++
++   return u_reduced_prim(gs->variants[HK_GS_VARIANT_RAST].info.gs.mode) ==
++             MESA_PRIM_TRIANGLES &&
++          hk_rast_sw_gs_variant(gs)->compiled;
++}
++
++static inline bool
++hk_conservative_rast_active(const struct hk_cmd_buffer *cmd)
++{
++   const struct hk_graphics_state *gfx = &cmd->state.gfx;
++   const struct vk_dynamic_graphics_state *dyn =
++      &cmd->vk.dynamic_graphics_state;
++   if (cmd->in_meta ||
++       dyn->rs.conservative_mode !=
++          VK_CONSERVATIVE_RASTERIZATION_MODE_OVERESTIMATE_EXT ||
++       dyn->rs.polygon_mode != VK_POLYGON_MODE_FILL)
++      return false;
++
++   if (gfx->shaders[MESA_SHADER_MESH])
++      return false;
++   if (gfx->shaders[MESA_SHADER_GEOMETRY] &&
++       !gfx->shaders[MESA_SHADER_GEOMETRY]->is_passthrough)
++      return hk_conservative_rast_user_gs_active(cmd);
++
++   enum mesa_prim in_prim = gfx->shaders[MESA_SHADER_TESS_EVAL]
++                               ? gfx->tess.prim
++                               : vk_topology_to_mesa(dyn->ia.primitive_topology);
++   return u_reduced_prim(in_prim) == MESA_PRIM_TRIANGLES;
++}
++
+ static bool
+ hk_gs_queries_active(struct hk_cmd_buffer *cmd)
+ {
+@@ -10635,6 +10702,254 @@
+    }
+ }
+ 
++static struct agx_draw
++hk_launch_conservative_stage2(struct hk_cmd_buffer *cmd, struct hk_cs *cs,
++                              struct hk_shader *stage1_rast_sw,
++                              struct agx_draw draw1, enum mesa_prim mode2,
++                              uint64_t stage1_root, uint64_t stage2_root)
++{
++   struct hk_graphics_state *gfx = &cmd->state.gfx;
++   struct hk_api_shader *cons_gs = gfx->conservative_gs;
++   struct hk_shader *cons_main = hk_main_gs_variant(cons_gs);
++   struct hk_shader *cons_count = hk_count_gs_variant(cons_gs);
++   struct poly_gs_info *cons_gsi = &cons_count->info.gs;
++   struct hk_shader *fs = hk_bound_fs(cmd);
++   const struct vk_dynamic_graphics_state *dyn =
++      &cmd->vk.dynamic_graphics_state;
++   const uint32_t wg_size[3] = {64, 1, 1};
++   const struct agx_workgroup wg = agx_workgroup(64, 1, 1);
++
++   if (!agx_is_indirect(draw1.b) &&
++       (draw1.b.count[0] == 0 || draw1.b.count[1] == 0))
++      return draw1;
++
++   if (draw1.restart) {
++      const uint32_t restart_idx =
++         agx_primitive_restart_index(draw1.index_size);
++      draw1 = hk_draw_without_restart_ex(cmd, draw1, 1, mode2, restart_idx);
++      mode2 = u_decomposed_prim(mode2);
++   }
++
++   struct agx_ptr vp2 = gfx->conservative_stage2_vp;
++   struct agx_ptr gp2 = gfx->conservative_stage2_gp;
++
++   struct poly_vertex_params vp_cpu;
++   poly_vertex_params_init(&vp_cpu, 0, wg_size);
++   vp_cpu.outputs = stage1_rast_sw->b.info.outputs;
++   if (draw1.indexed) {
++      unsigned index_size_B = agx_index_size_to_B(draw1.index_size);
++      unsigned range_el = agx_draw_index_range_el(draw1);
++      vp_cpu.index_buffer =
++         hk_index_buffer(agx_draw_index_buffer(draw1), range_el, 0, index_size_B);
++      vp_cpu.index_size_B = index_size_B;
++      vp_cpu.index_buffer_range_el = range_el;
++   }
++
++   struct poly_geometry_params gp_cpu;
++   poly_geometry_params_init(&gp_cpu, mode2, wg_size);
++   gp_cpu.flat_outputs = fs->info.fs.interp.flat;
++   if (dyn->vp.viewport_count > 0) {
++      const VkViewport *vp = &dyn->vp.viewports[0];
++      gp_cpu.conservative_ndc_half_x = hk_conservative_ndc_half_px(vp->width);
++      gp_cpu.conservative_ndc_half_y = hk_conservative_ndc_half_px(vp->height);
++   }
++   for (unsigned i = 0; i < ARRAY_SIZE(gfx->xfb); ++i) {
++      gp_cpu.xfb_offs_ptrs[i] = AGX_ZERO_PAGE_ADDRESS;
++      gp_cpu.xfb_base_original[i] = AGX_ZERO_PAGE_ADDRESS;
++      gp_cpu.xfb_size[i] = 0;
++   }
++   for (unsigned i = 0; i < ARRAY_SIZE(gfx->xfb_query); ++i) {
++      gp_cpu.xfb_prims_generated_counter[i] = AGX_SCRATCH_PAGE_ADDRESS;
++      gp_cpu.prims_generated_counter[i] = AGX_SCRATCH_PAGE_ADDRESS;
++      gp_cpu.query_prims_generated_counter[i] = AGX_SCRATCH_PAGE_ADDRESS;
++      gp_cpu.xfb_overflow[i] = AGX_SCRATCH_PAGE_ADDRESS;
++   }
++   gp_cpu.xfb_any_overflow = AGX_SCRATCH_PAGE_ADDRESS;
++   gp_cpu.count_buffer_stride = 0;
++
++   struct agx_grid grid_vs2, grid_gs2;
++   const bool is_indirect2 = agx_is_indirect(draw1.b);
++   uint64_t geom_index_buffer = 0;
++   uint32_t geom_index_count = 0;
++   uint32_t geom_instance_count = 0;
++
++   if (is_indirect2) {
++      if (cons_gsi->shape == POLY_GS_SHAPE_DYNAMIC_INDEXED) {
++         hk_heap(cmd);
++         geom_index_buffer = hk_heap_base(cmd);
++         geom_index_count = hk_heap_size(cmd);
++      } else {
++         geom_index_count =
++            poly_gs_rast_vertices(cons_gsi->shape, cons_gsi->max_indices, 1, 0);
++      }
++      memcpy(vp2.cpu, &vp_cpu, sizeof(vp_cpu));
++      memcpy(gp2.cpu, &gp_cpu, sizeof(gp_cpu));
++
++      struct libagx_gs_setup_indirect_args gsi2 = {
++         .heap = hk_heap(cmd),
++         .index_buffer = draw1.index_buffer,
++         .draw = draw1.b.ptr,
++         .vp = vp2.gpu,
++         .p = gp2.gpu,
++         .vs_outputs = stage1_rast_sw->b.info.outputs,
++         .prim = mode2,
++         .is_prefix_summing = false,
++         .max_indices = cons_gsi->max_indices,
++         .shape = cons_gsi->shape,
++      };
++      if (draw1.indexed) {
++         gsi2.index_size_B = agx_index_size_to_B(draw1.index_size);
++         gsi2.index_buffer_range_el = agx_draw_index_range_el(draw1);
++      }
++      libagx_gs_setup_indirect_struct(cmd, agx_1d(1),
++                                      AGX_BARRIER_ALL | AGX_PREGFX, gsi2);
++
++      grid_vs2 = agx_grid_indirect_local(
++         vp2.gpu + offsetof(struct poly_vertex_params, grid));
++      grid_gs2 = agx_grid_indirect_local(
++         gp2.gpu + offsetof(struct poly_geometry_params, grid));
++   } else {
++      poly_vertex_params_set_draw(&vp_cpu, draw1.b.count[0], draw1.b.count[1]);
++      uint32_t vb_size = 0;
++      if (!hk_direct_vs_output_size_B(draw1.b.count[0], draw1.b.count[1],
++                                      stage1_rast_sw->b.info.outputs,
++                                      &vb_size)) {
++         vk_command_buffer_set_error(&cmd->vk, VK_ERROR_OUT_OF_DEVICE_MEMORY);
++         return (struct agx_draw){0};
++      }
++      if (vb_size) {
++         vp_cpu.output_buffer = hk_pool_alloc(cmd, vb_size, 4).gpu;
++         if (!vp_cpu.output_buffer)
++            return (struct agx_draw){0};
++      } else {
++         vp_cpu.output_buffer = AGX_SCRATCH_PAGE_ADDRESS;
++      }
++
++      uint32_t count_size_B = 0, index_size_B = 0;
++      if (!hk_direct_gs_draw_sizes(
++             cons_gsi->shape, cons_gsi->max_indices,
++             u_decomposed_prims_for_vertices(mode2, draw1.b.count[0]),
++             draw1.b.count[1], false, 0, &count_size_B, &index_size_B)) {
++         vk_command_buffer_set_error(&cmd->vk, VK_ERROR_OUT_OF_DEVICE_MEMORY);
++         return (struct agx_draw){0};
++      }
++      poly_geometry_params_set_draw(&gp_cpu, mode2, cons_gsi->shape,
++                                    cons_gsi->max_indices, draw1.b.count[0],
++                                    draw1.b.count[1]);
++      geom_index_count = gp_cpu.draw.index_count;
++      geom_instance_count = gp_cpu.draw.instance_count;
++      if (cons_gsi->shape == POLY_GS_SHAPE_DYNAMIC_INDEXED) {
++         struct agx_ptr idx = hk_pool_alloc(cmd, index_size_B, 4);
++         if (!idx.cpu)
++            return (struct agx_draw){0};
++         gp_cpu.output_index_buffer = idx.gpu;
++         geom_index_buffer = gp_cpu.output_index_buffer;
++      } else if (cons_gsi->shape == POLY_GS_SHAPE_STATIC_INDEXED) {
++         geom_index_buffer = hk_pool_upload(cmd, cons_gsi->topology,
++                                            cons_gsi->max_indices * 4, 4);
++      }
++
++      memcpy(vp2.cpu, &vp_cpu, sizeof(vp_cpu));
++      memcpy(gp2.cpu, &gp_cpu, sizeof(gp_cpu));
++
++      grid_vs2 = draw1.b;
++      grid_gs2 = draw1.b;
++      grid_gs2.count[0] =
++         u_decomposed_prims_for_vertices(mode2, draw1.b.count[0]);
++   }
++
++   /* Stage 1 rast_sw runs with the user GS root (vp1/gp1) plus conservative_vp
++    * pointing at vp2, writing un-dilated GS outputs (and XFB) into vp2. */
++   gfx->root = stage1_root;
++   cs = hk_refresh_pre_gfx_cs(cmd, cs);
++   if (!cs)
++      return (struct agx_draw){0};
++   hk_dispatch_with_local_size(cmd, cs, stage1_rast_sw, grid_vs2, wg);
++
++   /* Stage 2 conservative passthrough GS runs with the graphics root (vp2/gp2). */
++   gfx->root = stage2_root;
++   cs = hk_refresh_pre_gfx_cs(cmd, cs);
++   if (!cs)
++      return (struct agx_draw){0};
++   hk_dispatch_with_local_size(cmd, cs, cons_main, grid_gs2, wg);
++
++   cmd->geom_index_buffer = geom_index_buffer;
++   cmd->geom_index_count = geom_index_count;
++   cmd->geom_instance_count = geom_instance_count;
++
++   if (poly_gs_indexed(cons_gsi->shape)) {
++      enum agx_index_size index_size =
++         agx_translate_index_size(poly_gs_index_size(cons_gsi->shape));
++      if (is_indirect2) {
++         return agx_draw_indexed_indirect(
++            gp2.gpu + offsetof(struct poly_geometry_params, draw),
++            geom_index_buffer, geom_index_count, index_size, true);
++      } else {
++         return agx_draw_indexed(geom_index_count, geom_instance_count, 0, 0, 0,
++                                 geom_index_buffer, geom_index_count * 4,
++                                 index_size, true);
++      }
++   } else {
++      if (is_indirect2) {
++         return agx_draw_indirect(gp2.gpu +
++                                  offsetof(struct poly_geometry_params, draw));
++      } else {
++         return (struct agx_draw){
++            .b = agx_3d(geom_index_count, geom_instance_count, 1),
++         };
++      }
++   }
++}
++
++static struct agx_draw
++hk_launch_user_gs_conservative(struct hk_cmd_buffer *cmd, struct hk_cs *cs,
++                               struct agx_draw draw)
++{
++   struct hk_graphics_state *gfx = &cmd->state.gfx;
++   struct hk_descriptor_state *desc = &gfx->descriptors;
++   struct hk_api_shader *user_gs = gfx->shaders[MESA_SHADER_GEOMETRY];
++   struct hk_shader *rast_sw = hk_rast_sw_gs_variant(user_gs);
++
++   const uint64_t stage2_root = gfx->root;
++   const uint64_t saved_vp = desc->root.draw.vertex_params;
++   const uint64_t saved_gp = desc->root.draw.geometry_params;
++   const uint64_t saved_vo = desc->root.draw.vertex_outputs;
++   const uint64_t saved_cvp = desc->root.draw.conservative_vp;
++   const uint16_t saved_api_gs = desc->root.draw.api_gs;
++
++   desc->root.draw.vertex_params = gfx->conservative_stage1_vp;
++   desc->root.draw.geometry_params = gfx->conservative_stage1_gp;
++   desc->root.draw.vertex_outputs = hk_bound_sw_vs_before_gs(gfx)->b.info.outputs;
++   desc->root.draw.conservative_vp = gfx->conservative_stage2_vp.gpu;
++   desc->root.draw.api_gs = 1;
++   const uint64_t stage1_root =
++      hk_cmd_buffer_upload_root(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS);
++   if (!stage1_root) {
++      desc->root.draw.vertex_params = saved_vp;
++      desc->root.draw.geometry_params = saved_gp;
++      desc->root.draw.vertex_outputs = saved_vo;
++      desc->root.draw.conservative_vp = saved_cvp;
++      desc->root.draw.api_gs = saved_api_gs;
++      gfx->root = stage2_root;
++      return (struct agx_draw){0};
++   }
++   gfx->root = stage1_root;
++
++   struct agx_draw draw1 = hk_launch_gs_prerast(cmd, cs, draw, false);
++   struct agx_draw draw2 = hk_launch_conservative_stage2(
++      cmd, cs, rast_sw, draw1,
++      user_gs->variants[HK_GS_VARIANT_RAST].info.gs.mode, stage1_root,
++      stage2_root);
++
++   desc->root.draw.vertex_params = saved_vp;
++   desc->root.draw.geometry_params = saved_gp;
++   desc->root.draw.vertex_outputs = saved_vo;
++   desc->root.draw.conservative_vp = saved_cvp;
++   desc->root.draw.api_gs = saved_api_gs;
++   gfx->root = stage2_root;
++   return draw2;
++}
++
+ /*
+  * On G17P, TES ray queries read back zero both from the post-tessellation
+  * vertex program (an indexed indirect draw) and from Poly's TES-before-GS
+@@ -10972,8 +11287,12 @@
+    cmd->vk.last_graphics_pipeline = NULL;
+ 
+    cmd->state.gfx.shaders[stage] = shader;
+-   if (stage == MESA_SHADER_GEOMETRY)
++   if (stage == MESA_SHADER_GEOMETRY) {
+       cmd->state.gfx.folded_gs = new_folded_gs;
++      cmd->state.gfx.conservative_gs = NULL;
++   } else if (stage == MESA_SHADER_MESH) {
++      cmd->state.gfx.conservative_gs = NULL;
++   }
+    if (!(shader && shader->per_vertex_twin)) {
+       if (stage == MESA_SHADER_MESH)
+          cmd->state.gfx.mesh_base = shader;
+@@ -11191,7 +11510,9 @@
+       struct vk_dynamic_graphics_state *dyn = &cmd->vk.dynamic_graphics_state;
+       struct hk_api_shader *gs = gfx->shaders[MESA_SHADER_GEOMETRY];
+ 
+-      const bool api_gs = (gs && !gs->is_passthrough) || gfx->folded_gs;
++      const bool api_gs =
++         ((gs && !gs->is_passthrough && !gfx->conservative_gs) ||
++          gfx->folded_gs);
+       if (desc->root.draw.api_gs != api_gs) {
+          desc->root.draw.api_gs = api_gs;
+          hk_root_mark_dirty(desc);
+@@ -14399,7 +14720,8 @@
+    if (!draw.indexed)
+       return 0;
+ 
+-   if (!draw.restart || cmd->state.gfx.shaders[MESA_SHADER_GEOMETRY])
++   if (!draw.restart || cmd->state.gfx.shaders[MESA_SHADER_GEOMETRY] ||
++       cmd->state.gfx.conservative_gs)
+       return agx_primitive_restart_index(draw.index_size);
+ 
+    return cmd->vk.dynamic_graphics_state.ia.primitive_restart_index;
+@@ -14408,7 +14730,8 @@
+ static void
+ hk_flush_index(struct hk_cmd_buffer *cmd, struct hk_cs *cs)
+ {
+-   struct hk_api_shader *gs = cmd->state.gfx.shaders[MESA_SHADER_GEOMETRY];
++   struct hk_api_shader *gs = cmd->state.gfx.conservative_gs
++                                 ?: cmd->state.gfx.shaders[MESA_SHADER_GEOMETRY];
+    uint32_t index = cmd->vk.dynamic_graphics_state.ia.primitive_restart_index;
+ 
+    if (gs) {
+@@ -14958,8 +15281,9 @@
+    state->provoking = gfx->provoking;
+    state->depth_clip = vk_rasterization_state_depth_clip_enable(&dyn->rs);
+    state->rasterizer_discard = hk_rast_discard(cmd);
+-   state->bresenham_lines =
+-      gfx->object_type == AGX_OBJECT_TYPE_LINE && hk_line_uses_bresenham(dyn);
++   state->bresenham_lines = hk_primitive_msaa_enable(
++      gfx->object_type, hk_line_uses_bresenham(dyn),
++      hk_conservative_rast_active(cmd));
+ 
+    state->occlusion_mode = gfx->occlusion.mode;
+    state->occlusion_index = gfx->occlusion.index;
+@@ -16645,7 +16969,9 @@
+          .polygon_mode = translate_polygon_mode(dyn->rs.polygon_mode),
+          .line_width_valid = is_line,
+          .line_width = is_line ? agx_pack_line_width(dyn->rs.line.width) : 0,
+-         .primitive_msaa = is_line && hk_line_uses_bresenham(dyn),
++         .primitive_msaa = hk_primitive_msaa_enable(
++            gfx->object_type, hk_line_uses_bresenham(dyn),
++            hk_conservative_rast_active(cmd)),
+          .occlusion_query_mode = gfx->occlusion.mode,
+          .occlusion_query_index = gfx->occlusion.index,
+          .no_color_attachment = !hk_m5_has_color(&render->tilebuffer),
+@@ -17045,8 +17371,9 @@
+              dyn->rs.depth_bias.slope_factor != 0.0f);
+       fields.depth_clip_disable = !vk_rasterization_state_depth_clip_enable(&dyn->rs);
+       fields.polygon_mode = translate_polygon_mode(dyn->rs.polygon_mode);
+-      fields.primitive_msaa = gfx->object_type == AGX_OBJECT_TYPE_LINE &&
+-                              hk_line_uses_bresenham(dyn);
++      fields.primitive_msaa = hk_primitive_msaa_enable(
++         gfx->object_type, hk_line_uses_bresenham(dyn),
++         hk_conservative_rast_active(cmd));
+       fields.line_width = agx_pack_line_width(dyn->rs.line.width);
+       fields.rasterizer_discard = discard;
+       fields.cull_mode = dyn->rs.cull_mode;
+@@ -17238,9 +17565,11 @@
+               IS_DIRTY(RS_RASTERIZER_DISCARD_ENABLE) ||
+               IS_DIRTY(RS_FRONT_FACE) || IS_DIRTY(RS_DEPTH_CLIP_ENABLE) ||
+               IS_DIRTY(RS_DEPTH_CLAMP_ENABLE) || IS_DIRTY(RS_LINE_MODE) ||
++              IS_DIRTY(RS_CONSERVATIVE_MODE) || IS_DIRTY(RS_POLYGON_MODE) ||
+               IS_DIRTY(IA_PRIMITIVE_TOPOLOGY) ||
+               (gfx->dirty & HK_DIRTY_PROVOKING) || IS_SHADER_DIRTY(TESS_CTRL) ||
+-              IS_SHADER_DIRTY(TESS_EVAL) || IS_DIRTY(TS_DOMAIN_ORIGIN),
++              IS_SHADER_DIRTY(TESS_EVAL) || IS_SHADER_DIRTY(GEOMETRY) ||
++              IS_SHADER_DIRTY(MESH) || IS_DIRTY(TS_DOMAIN_ORIGIN),
+       .cull_2 = varyings_dirty,
+ 
+       .fragment_shader = fs_dirty || linked_fs_dirty || varyings_dirty ||
+@@ -17402,8 +17731,9 @@
+          cfg.depth_clip = vk_rasterization_state_depth_clip_enable(&dyn->rs);
+          cfg.depth_clamp = !cfg.depth_clip;
+ 
+-         cfg.primitive_msaa = gfx->object_type == AGX_OBJECT_TYPE_LINE &&
+-                              hk_line_uses_bresenham(dyn);
++         cfg.primitive_msaa = hk_primitive_msaa_enable(
++            gfx->object_type, hk_line_uses_bresenham(dyn),
++            hk_conservative_rast_active(cmd));
+       }
+    }
+ 
+@@ -19669,7 +19999,23 @@
+       const uint64_t geometry_params = hk_upload_geometry_params(cmd, draw);
+       if (!geometry_params)
+          return;
+-      if (gfx->descriptors.root.draw.geometry_params != geometry_params) {
++      if (gfx->conservative_gs) {
++         gfx->conservative_stage1_vp = desc->root.draw.vertex_params;
++         gfx->conservative_stage1_gp = geometry_params;
++         gfx->conservative_stage2_vp =
++            hk_pool_alloc(cmd, sizeof(struct poly_vertex_params), 8);
++         gfx->conservative_stage2_gp =
++            hk_pool_alloc(cmd, sizeof(struct poly_geometry_params), 8);
++         if (!gfx->conservative_stage2_vp.cpu ||
++             !gfx->conservative_stage2_gp.cpu)
++            return;
++         struct hk_shader *rast_sw =
++            hk_rast_sw_gs_variant(gfx->shaders[MESA_SHADER_GEOMETRY]);
++         desc->root.draw.vertex_params = gfx->conservative_stage2_vp.gpu;
++         desc->root.draw.geometry_params = gfx->conservative_stage2_gp.gpu;
++         desc->root.draw.vertex_outputs = rast_sw->b.info.outputs;
++         hk_root_mark_dirty(desc);
++      } else if (gfx->descriptors.root.draw.geometry_params != geometry_params) {
+          gfx->descriptors.root.draw.geometry_params = geometry_params;
+          hk_root_mark_dirty(&gfx->descriptors);
+       }
+@@ -20149,7 +20495,8 @@
+    if (desc->root.draw.pipeline_stats_flags ||
+        gfx->fast_link_fs.key.prolog.statistics ||
+        gfx->fast_link_fs.key.prolog.line_stipple ||
+-       hk_line_stipple_active(cmd))
++       hk_line_stipple_active(cmd) ||
++       hk_conservative_rast_active(cmd))
+       return false;
+ 
+    if (unlikely(any_dyn_dirty &&
+@@ -21227,6 +21574,1025 @@
+    }
+ 
+    b->shader->info.outputs_written |= BITFIELD64_BIT(AGX_LINE_STIPPLE_SLOT);
++}
++
++#define HK_CONSERVATIVE_CLIP_MAX_VERTS 8
++#define HK_CONSERVATIVE_OUT_MAX_VERTS  12
++
++static nir_def *
++hk_conservative_cross3(nir_builder *b, nir_def *u, nir_def *v)
++{
++   nir_def *ux = nir_channel(b, u, 0), *uy = nir_channel(b, u, 1),
++           *uz = nir_channel(b, u, 2);
++   nir_def *vx = nir_channel(b, v, 0), *vy = nir_channel(b, v, 1),
++           *vz = nir_channel(b, v, 2);
++   return nir_vec3(b,
++                   nir_fsub(b, nir_fmul(b, uy, vz), nir_fmul(b, uz, vy)),
++                   nir_fsub(b, nir_fmul(b, uz, vx), nir_fmul(b, ux, vz)),
++                   nir_fsub(b, nir_fmul(b, ux, vy), nir_fmul(b, uy, vx)));
++}
++
++enum hk_conservative_4d_plane {
++   HK_CLIP_4D_W_MIN,
++   HK_CLIP_4D_X_MIN,
++   HK_CLIP_4D_X_MAX,
++   HK_CLIP_4D_Y_MIN,
++   HK_CLIP_4D_Y_MAX,
++};
++
++static nir_def *
++hk_conservative_4d_dist(nir_builder *b, nir_def *v,
++                        enum hk_conservative_4d_plane plane, nir_def *param)
++{
++   nir_def *x = nir_channel(b, v, 0);
++   nir_def *y = nir_channel(b, v, 1);
++   nir_def *w = nir_channel(b, v, 3);
++
++   switch (plane) {
++   case HK_CLIP_4D_W_MIN:
++      return nir_fsub(b, w, param);
++   case HK_CLIP_4D_X_MIN:
++      return nir_ffma(b, param, w, x);
++   case HK_CLIP_4D_X_MAX:
++      return nir_fsub(b, nir_fmul(b, param, w), x);
++   case HK_CLIP_4D_Y_MIN:
++      return nir_ffma(b, param, w, y);
++   case HK_CLIP_4D_Y_MAX:
++      return nir_fsub(b, nir_fmul(b, param, w), y);
++   }
++   UNREACHABLE("invalid 4D clip plane");
++}
++
++static void
++hk_conservative_clip_4d(nir_builder *b, nir_variable *in_arr,
++                        nir_variable *in_cnt, nir_variable *out_arr,
++                        nir_variable *out_cnt,
++                        enum hk_conservative_4d_plane plane, nir_def *param)
++{
++   nir_store_var(b, out_cnt, nir_imm_int(b, 0), 1);
++   nir_def *n = nir_load_var(b, in_cnt);
++   nir_variable *iv =
++      nir_local_variable_create(b->impl, glsl_uint_type(), "c4i");
++   nir_store_var(b, iv, nir_imm_int(b, 0), 1);
++
++   nir_push_loop(b);
++   {
++      nir_def *i = nir_load_var(b, iv);
++      nir_push_if(b, nir_uge(b, i, n));
++      nir_jump(b, nir_jump_break);
++      nir_pop_if(b, NULL);
++
++      nir_def *i_next = nir_iadd_imm(b, i, 1);
++      nir_def *j = nir_bcsel(b, nir_ieq(b, i_next, n), nir_imm_int(b, 0), i_next);
++
++      nir_def *p0 = nir_load_deref(
++         b, nir_build_deref_array(b, nir_build_deref_var(b, in_arr), i));
++      nir_def *p1 = nir_load_deref(
++         b, nir_build_deref_array(b, nir_build_deref_var(b, in_arr), j));
++
++      nir_def *d0 = hk_conservative_4d_dist(b, p0, plane, param);
++      nir_def *d1 = hk_conservative_4d_dist(b, p1, plane, param);
++      nir_def *in0 = nir_fge_imm(b, d0, 0.0f);
++      nir_def *in1 = nir_fge_imm(b, d1, 0.0f);
++
++      nir_push_if(b, in0);
++      {
++         nir_def *oc = nir_load_var(b, out_cnt);
++         nir_push_if(b, nir_ult_imm(b, oc, HK_CONSERVATIVE_CLIP_MAX_VERTS));
++         {
++            nir_store_deref(
++               b, nir_build_deref_array(b, nir_build_deref_var(b, out_arr), oc),
++               p0, 0xf);
++            nir_store_var(b, out_cnt, nir_iadd_imm(b, oc, 1), 1);
++         }
++         nir_pop_if(b, NULL);
++      }
++      nir_pop_if(b, NULL);
++
++      nir_push_if(b, nir_ine(b, in0, in1));
++      {
++         nir_def *t = nir_fdiv(b, d0, nir_fsub(b, d0, d1));
++         nir_def *pt = nir_ffma(b, nir_fsub(b, p1, p0), t, p0);
++         if (plane == HK_CLIP_4D_W_MIN) {
++            pt = nir_vec4(b, nir_channel(b, pt, 0), nir_channel(b, pt, 1),
++                          nir_channel(b, pt, 2), param);
++         }
++         nir_def *oc = nir_load_var(b, out_cnt);
++         nir_push_if(b, nir_ult_imm(b, oc, HK_CONSERVATIVE_CLIP_MAX_VERTS));
++         {
++            nir_store_deref(
++               b, nir_build_deref_array(b, nir_build_deref_var(b, out_arr), oc),
++               pt, 0xf);
++            nir_store_var(b, out_cnt, nir_iadd_imm(b, oc, 1), 1);
++         }
++         nir_pop_if(b, NULL);
++      }
++      nir_pop_if(b, NULL);
++
++      nir_store_var(b, iv, i_next, 1);
++   }
++   nir_pop_loop(b, NULL);
++}
++
++static void
++hk_conservative_clip_halfplane(nir_builder *b, nir_variable *in_arr,
++                               nir_variable *in_cnt, nir_variable *out_arr,
++                               nir_variable *out_cnt, nir_def *nx, nir_def *ny,
++                               nir_def *nd)
++{
++   nir_store_var(b, out_cnt, nir_imm_int(b, 0), 1);
++   nir_def *n = nir_load_var(b, in_cnt);
++   nir_variable *iv =
++      nir_local_variable_create(b->impl, glsl_uint_type(), "chi");
++   nir_store_var(b, iv, nir_imm_int(b, 0), 1);
++
++   nir_push_loop(b);
++   {
++      nir_def *i = nir_load_var(b, iv);
++      nir_push_if(b, nir_uge(b, i, n));
++      nir_jump(b, nir_jump_break);
++      nir_pop_if(b, NULL);
++
++      nir_def *i_next = nir_iadd_imm(b, i, 1);
++      nir_def *j = nir_bcsel(b, nir_ieq(b, i_next, n), nir_imm_int(b, 0), i_next);
++
++      nir_def *p0 = nir_load_deref(
++         b, nir_build_deref_array(b, nir_build_deref_var(b, in_arr), i));
++      nir_def *p1 = nir_load_deref(
++         b, nir_build_deref_array(b, nir_build_deref_var(b, in_arr), j));
++
++      nir_def *d0 = nir_fadd(
++         b,
++         nir_fadd(b, nir_fmul(b, nx, nir_channel(b, p0, 0)),
++                  nir_fmul(b, ny, nir_channel(b, p0, 1))),
++         nd);
++      nir_def *d1 = nir_fadd(
++         b,
++         nir_fadd(b, nir_fmul(b, nx, nir_channel(b, p1, 0)),
++                  nir_fmul(b, ny, nir_channel(b, p1, 1))),
++         nd);
++      nir_def *in0 = nir_fge_imm(b, d0, 0.0f);
++      nir_def *in1 = nir_fge_imm(b, d1, 0.0f);
++
++      nir_push_if(b, in0);
++      {
++         nir_def *oc = nir_load_var(b, out_cnt);
++         nir_push_if(b, nir_ult_imm(b, oc, HK_CONSERVATIVE_OUT_MAX_VERTS));
++         {
++            nir_store_deref(
++               b, nir_build_deref_array(b, nir_build_deref_var(b, out_arr), oc),
++               p0, 0x3);
++            nir_store_var(b, out_cnt, nir_iadd_imm(b, oc, 1), 1);
++         }
++         nir_pop_if(b, NULL);
++      }
++      nir_pop_if(b, NULL);
++
++      nir_push_if(b, nir_ine(b, in0, in1));
++      {
++         nir_def *t = nir_fdiv(b, d0, nir_fsub(b, d0, d1));
++         nir_def *pt = nir_ffma(b, nir_fsub(b, p1, p0), t, p0);
++         nir_def *oc = nir_load_var(b, out_cnt);
++         nir_push_if(b, nir_ult_imm(b, oc, HK_CONSERVATIVE_OUT_MAX_VERTS));
++         {
++            nir_store_deref(
++               b, nir_build_deref_array(b, nir_build_deref_var(b, out_arr), oc),
++               pt, 0x3);
++            nir_store_var(b, out_cnt, nir_iadd_imm(b, oc, 1), 1);
++         }
++         nir_pop_if(b, NULL);
++      }
++      nir_pop_if(b, NULL);
++
++      nir_store_var(b, iv, i_next, 1);
++   }
++   nir_pop_loop(b, NULL);
++}
++
++static void
++hk_conservative_emit_vertex(nir_builder *b,
++                            const struct poly_passthrough_gs_key *key,
++                            uint64_t outputs,
++                            nir_def *in_vals[NUM_TOTAL_VARYING_SLOTS][3],
++                            nir_def *flat_outputs, nir_def *indices,
++                            const unsigned weight_slots[2], nir_def *pos_out,
++                            nir_def *k0, nir_def *k1, nir_def *k2,
++                            nir_def *b0_nopersp, nir_def *b1_nopersp)
++{
++   nir_def *zero = nir_imm_int(b, 0);
++   nir_def *one = nir_imm_int(b, 1);
++
++   u_foreach_bit64(loc, outputs) {
++      unsigned adjusted_loc = loc;
++      nir_def *offset = zero;
++      unsigned num_slots = 1;
++      unsigned comps = key->output_components[loc];
++      if (loc == VARYING_SLOT_CLIP_DIST1 || loc == VARYING_SLOT_CULL_DIST1) {
++         adjusted_loc--;
++         offset = one;
++      }
++      if (adjusted_loc == VARYING_SLOT_CLIP_DIST0 ||
++          adjusted_loc == VARYING_SLOT_CULL_DIST0) {
++         num_slots =
++            key->cull_distance_array_size + key->clip_distance_array_size;
++         comps = (loc > adjusted_loc) ? (num_slots - 4) : MIN2(num_slots, 4);
++      }
++      nir_io_semantics sem = {
++         .location = adjusted_loc,
++         .num_slots = num_slots,
++      };
++      nir_alu_type type =
++         (loc == VARYING_SLOT_POS) ? nir_type_float32 : key->output_types[loc];
++
++      nir_def *val;
++      if (loc == VARYING_SLOT_POS) {
++         val = pos_out;
++      } else if (loc == VARYING_SLOT_LAYER || loc == VARYING_SLOT_VIEWPORT ||
++                 loc == VARYING_SLOT_PRIMITIVE_ID ||
++                 nir_alu_type_get_type_size(type) != 32) {
++         val = in_vals[loc][0];
++      } else {
++         nir_def *is_flat =
++            nir_ine_imm(b, nir_iand_imm(b, flat_outputs, BITFIELD64_BIT(loc)), 0);
++         nir_def *interp = nir_fadd(
++            b,
++            nir_fadd(b, nir_fmul(b, in_vals[loc][0], k0),
++                     nir_fmul(b, in_vals[loc][1], k1)),
++            nir_fmul(b, in_vals[loc][2], k2));
++         val = nir_bcsel(b, is_flat, in_vals[loc][0], interp);
++      }
++
++      for (unsigned c = 0; c < comps; ++c) {
++         nir_store_output(b, nir_channel(b, val, c), offset,
++                          .io_semantics = sem, .src_type = type, .component = c);
++      }
++   }
++
++   if (indices) {
++      nir_store_output(b, indices, zero, .write_mask = 0x7,
++                       .src_type = nir_type_uint32,
++                       .io_semantics.location = POLY_VERTEX_INDEX_SLOT,
++                       .io_semantics.num_slots = 1);
++   }
++   u_foreach_bit(wslot, key->barycentrics) {
++      nir_def *bw =
++         wslot == 0 ? nir_vec2(b, k0, k1) : nir_vec2(b, b0_nopersp, b1_nopersp);
++      nir_store_output(b, bw, zero, .write_mask = 0x3,
++                       .src_type = nir_type_float32,
++                       .io_semantics.location = weight_slots[wslot],
++                       .io_semantics.num_slots = 1);
++   }
++
++   nir_emit_vertex(b, 0);
++}
++
++static void
++hk_conservative_clip_plane(nir_builder *b, nir_variable *in_arr,
++                           nir_variable *in_cnt, nir_variable *out_arr,
++                           nir_variable *out_cnt, unsigned axis, bool keep_ge,
++                           nir_def *bound)
++{
++   nir_store_var(b, out_cnt, nir_imm_int(b, 0), 1);
++   nir_def *n = nir_load_var(b, in_cnt);
++   nir_variable *iv = nir_local_variable_create(b->impl, glsl_uint_type(), "ci");
++   nir_store_var(b, iv, nir_imm_int(b, 0), 1);
++
++   nir_push_loop(b);
++   {
++      nir_def *i = nir_load_var(b, iv);
++      nir_push_if(b, nir_uge(b, i, n));
++      nir_jump(b, nir_jump_break);
++      nir_pop_if(b, NULL);
++
++      nir_def *i_next = nir_iadd_imm(b, i, 1);
++      nir_def *j = nir_bcsel(b, nir_ieq(b, i_next, n), nir_imm_int(b, 0), i_next);
++
++      nir_def *p0 = nir_load_deref(
++         b, nir_build_deref_array(b, nir_build_deref_var(b, in_arr), i));
++      nir_def *p1 = nir_load_deref(
++         b, nir_build_deref_array(b, nir_build_deref_var(b, in_arr), j));
++
++      nir_def *c0 = nir_channel(b, p0, axis);
++      nir_def *c1 = nir_channel(b, p1, axis);
++      nir_def *d0 = keep_ge ? nir_fsub(b, c0, bound) : nir_fsub(b, bound, c0);
++      nir_def *d1 = keep_ge ? nir_fsub(b, c1, bound) : nir_fsub(b, bound, c1);
++      nir_def *in0 = nir_fge_imm(b, d0, 0.0f);
++      nir_def *in1 = nir_fge_imm(b, d1, 0.0f);
++
++      nir_push_if(b, in0);
++      {
++         nir_def *oc = nir_load_var(b, out_cnt);
++         nir_store_deref(
++            b, nir_build_deref_array(b, nir_build_deref_var(b, out_arr), oc),
++            p0, 0x3);
++         nir_store_var(b, out_cnt, nir_iadd_imm(b, oc, 1), 1);
++      }
++      nir_pop_if(b, NULL);
++
++      nir_push_if(b, nir_ine(b, in0, in1));
++      {
++         nir_def *t = nir_fdiv(b, d0, nir_fsub(b, d0, d1));
++         nir_def *pt = nir_ffma(b, nir_fsub(b, p1, p0), t, p0);
++         nir_def *oc = nir_load_var(b, out_cnt);
++         nir_store_deref(
++            b, nir_build_deref_array(b, nir_build_deref_var(b, out_arr), oc),
++            pt, 0x3);
++         nir_store_var(b, out_cnt, nir_iadd_imm(b, oc, 1), 1);
++      }
++      nir_pop_if(b, NULL);
++
++      nir_store_var(b, iv, i_next, 1);
++   }
++   nir_pop_loop(b, NULL);
++}
++
++static void
++hk_nir_passthrough_gs_conservative(struct nir_builder *b, const void *key_)
++{
++   nir_shader *s = b->shader;
++   const struct poly_passthrough_gs_key *key = key_;
++   assert(u_reduced_prim(key->prim) == MESA_PRIM_TRIANGLES);
++
++   uint64_t outputs =
++      key->outputs & ~(VARYING_BIT_BOUNDING_BOX0 | VARYING_BIT_BOUNDING_BOX1);
++
++   s->info.outputs_written = s->info.inputs_read = outputs;
++   if (key->vertex_indices)
++      s->info.outputs_written |= BITFIELD64_BIT(POLY_VERTEX_INDEX_SLOT);
++   const unsigned weight_slots[2] = {POLY_BARYCENTRIC_SLOT,
++                                     POLY_BARYCENTRIC_NOPERSPECTIVE_SLOT};
++   u_foreach_bit(i, key->barycentrics)
++      s->info.outputs_written |= BITFIELD64_BIT(weight_slots[i]);
++   s->info.clip_distance_array_size = key->clip_distance_array_size;
++   s->info.cull_distance_array_size = key->cull_distance_array_size;
++   s->info.stage = MESA_SHADER_GEOMETRY;
++   s->info.gs.input_primitive = key->prim;
++   s->info.gs.output_primitive = MESA_PRIM_TRIANGLE_STRIP;
++   s->info.gs.vertices_in = mesa_vertices_per_prim(key->prim);
++   s->info.gs.vertices_out = HK_CONSERVATIVE_OUT_MAX_VERTS;
++   s->info.gs.invocations = 1;
++   s->info.gs.active_stream_mask = 1;
++   s->info.internal = false;
++
++   if (key->xfb_info.output_count) {
++      size_t size = nir_xfb_info_size(key->xfb_info.output_count);
++      s->xfb_info = ralloc_memdup(s, &key->xfb_info, size);
++      s->info.has_transform_feedback_varyings = true;
++      memcpy(s->info.xfb_stride, key->xfb_stride, sizeof(key->xfb_stride));
++   }
++
++   unsigned step = key->prim == MESA_PRIM_TRIANGLES_ADJACENCY ? 2 : 1;
++   nir_def *zero = nir_imm_int(b, 0);
++   nir_def *one = nir_imm_int(b, 1);
++
++   nir_def *indices = NULL;
++   if (key->vertex_indices) {
++      nir_def *index[3];
++      for (unsigned i = 0; i < 3; ++i)
++         index[i] = poly_nir_gs_input_vertex(b, nir_imm_int(b, i * step));
++      indices = nir_vec(b, index, 3);
++   }
++
++   /* Load all input varyings for the 3 triangle vertices. */
++   nir_def *in_vals[NUM_TOTAL_VARYING_SLOTS][3] = {0};
++   u_foreach_bit64(loc, outputs) {
++      unsigned adjusted_loc = loc;
++      nir_def *offset = zero;
++      unsigned num_slots = 1;
++      unsigned comps = key->output_components[loc];
++      if (loc == VARYING_SLOT_CLIP_DIST1 || loc == VARYING_SLOT_CULL_DIST1) {
++         adjusted_loc--;
++         offset = one;
++      }
++      if (adjusted_loc == VARYING_SLOT_CLIP_DIST0 ||
++          adjusted_loc == VARYING_SLOT_CULL_DIST0) {
++         num_slots =
++            key->cull_distance_array_size + key->clip_distance_array_size;
++         comps = (loc > adjusted_loc) ? (num_slots - 4) : MIN2(num_slots, 4);
++      }
++      nir_io_semantics sem = {
++         .location = adjusted_loc,
++         .num_slots = num_slots,
++      };
++      nir_alu_type type =
++         (loc == VARYING_SLOT_POS) ? nir_type_float32 : key->output_types[loc];
++      unsigned bit_size = nir_alu_type_get_type_size(type);
++      for (unsigned v = 0; v < 3; ++v) {
++         in_vals[loc][v] = nir_load_per_vertex_input(
++            b, comps, bit_size, nir_imm_int(b, v * step), offset,
++            .io_semantics = sem, .dest_type = type);
++      }
++   }
++
++   nir_def *gp = nir_load_geometry_param_buffer_poly(b);
++   nir_def *half_px = nir_load_global(
++      b, 2, 32,
++      nir_iadd_imm(b, gp,
++                   offsetof(struct poly_geometry_params,
++                            conservative_ndc_half_x)),
++      .align_mul = 4);
++   nir_def *hx = nir_channel(b, half_px, 0);
++   nir_def *hy = nir_channel(b, half_px, 1);
++   nir_def *flat_outputs = nir_load_global(
++      b, 1, 64,
++      nir_iadd_imm(b, gp, offsetof(struct poly_geometry_params, flat_outputs)),
++      .align_mul = 8);
++
++   nir_def *p0 = in_vals[VARYING_SLOT_POS][0];
++   nir_def *p1 = in_vals[VARYING_SLOT_POS][1];
++   nir_def *p2 = in_vals[VARYING_SLOT_POS][2];
++
++   nir_def *w[3] = {
++      nir_channel(b, p0, 3),
++      nir_channel(b, p1, 3),
++      nir_channel(b, p2, 3),
++   };
++   nir_def *eps = nir_imm_float(b, 1e-6f);
++   nir_def *w_pos =
++      nir_iand(b, nir_iand(b, nir_flt(b, eps, w[0]), nir_flt(b, eps, w[1])),
++               nir_flt(b, eps, w[2]));
++
++   nir_def *inv_w[3] = {
++      nir_frcp(b, w[0]),
++      nir_frcp(b, w[1]),
++      nir_frcp(b, w[2]),
++   };
++   nir_def *a[3] = {
++      nir_fmul(b, nir_trim_vector(b, p0, 2), inv_w[0]),
++      nir_fmul(b, nir_trim_vector(b, p1, 2), inv_w[1]),
++      nir_fmul(b, nir_trim_vector(b, p2, 2), inv_w[2]),
++   };
++   nir_def *z_ndc[3] = {
++      nir_fmul(b, nir_channel(b, p0, 2), inv_w[0]),
++      nir_fmul(b, nir_channel(b, p1, 2), inv_w[1]),
++      nir_fmul(b, nir_channel(b, p2, 2), inv_w[2]),
++   };
++
++   nir_def *a0x = nir_channel(b, a[0], 0), *a0y = nir_channel(b, a[0], 1);
++   nir_def *a1x = nir_channel(b, a[1], 0), *a1y = nir_channel(b, a[1], 1);
++   nir_def *a2x = nir_channel(b, a[2], 0), *a2y = nir_channel(b, a[2], 1);
++
++   nir_def *det = nir_fsub(b,
++      nir_fmul(b, nir_fsub(b, a1x, a0x), nir_fsub(b, a2y, a0y)),
++      nir_fmul(b, nir_fsub(b, a2x, a0x), nir_fsub(b, a1y, a0y)));
++   nir_def *has_size =
++      nir_ior(b, nir_fgt_imm(b, hx, 0.0f), nir_fgt_imm(b, hy, 0.0f));
++   /* Fast path: all three vertices have w > 0 and non-degenerate NDC area.
++    * Zero-area degenerate triangles (|det| <= 1e-12) emit unchanged and are
++    * dropped by hardware, matching degenerateTrianglesRasterized = false. */
++   nir_def *valid = nir_iand(
++      b, nir_iand(b, w_pos, has_size),
++      nir_fgt_imm(b, nir_fabs(b, det), 1e-12f));
++
++   nir_push_if(b, valid);
++   {
++      nir_def *xmin = nir_fsub(b, nir_fmin(b, a0x, nir_fmin(b, a1x, a2x)), hx);
++      nir_def *xmax = nir_fadd(b, nir_fmax(b, a0x, nir_fmax(b, a1x, a2x)), hx);
++      nir_def *ymin = nir_fsub(b, nir_fmin(b, a0y, nir_fmin(b, a1y, a2y)), hy);
++      nir_def *ymax = nir_fadd(b, nir_fmax(b, a0y, nir_fmax(b, a1y, a2y)), hy);
++
++      nir_def *sgn = nir_bcsel(b, nir_fgt_imm(b, det, 0.0f),
++                               nir_imm_float(b, 1.0f), nir_imm_float(b, -1.0f));
++      nir_def *ax[3] = {a0x, a1x, a2x};
++      nir_def *ay[3] = {a0y, a1y, a2y};
++      nir_def *nx[3], *ny[3], *nd[3];
++      for (unsigned i = 0; i < 3; ++i) {
++         unsigned j = (i + 1) % 3;
++         nx[i] = nir_fmul(b, sgn, nir_fsub(b, ay[i], ay[j]));
++         ny[i] = nir_fmul(b, sgn, nir_fsub(b, ax[j], ax[i]));
++         nir_def *d0 = nir_fneg(b, nir_fadd(b, nir_fmul(b, nx[i], ax[i]),
++                                               nir_fmul(b, ny[i], ay[i])));
++         nir_def *pad = nir_fadd(b, nir_fmul(b, nir_fabs(b, nx[i]), hx),
++                                    nir_fmul(b, nir_fabs(b, ny[i]), hy));
++         nd[i] = nir_fadd(b, d0, pad);
++      }
++
++      nir_variable *poly_a = nir_local_variable_create(
++         b->impl, glsl_array_type(glsl_vec2_type(), 8, 0), "poly_a");
++      nir_variable *poly_b = nir_local_variable_create(
++         b->impl, glsl_array_type(glsl_vec2_type(), 8, 0), "poly_b");
++      nir_variable *cnt_a =
++         nir_local_variable_create(b->impl, glsl_uint_type(), "cnt_a");
++      nir_variable *cnt_b =
++         nir_local_variable_create(b->impl, glsl_uint_type(), "cnt_b");
++
++      nir_def *inv_det = nir_frcp(b, det);
++      for (unsigned k = 0; k < 3; ++k) {
++         unsigned prev = (k + 2) % 3;
++         nir_def *cx = nir_fsub(b, nir_fmul(b, ny[prev], nd[k]),
++                                   nir_fmul(b, nd[prev], ny[k]));
++         nir_def *cy = nir_fsub(b, nir_fmul(b, nd[prev], nx[k]),
++                                   nir_fmul(b, nx[prev], nd[k]));
++         nir_def *q = nir_vec2(b, nir_fmul(b, cx, inv_det),
++                                  nir_fmul(b, cy, inv_det));
++         nir_store_deref(
++            b, nir_build_deref_array_imm(b, nir_build_deref_var(b, poly_a), k),
++            q, 0x3);
++      }
++      nir_store_var(b, cnt_a, nir_imm_int(b, 3), 1);
++
++      hk_conservative_clip_plane(b, poly_a, cnt_a, poly_b, cnt_b, 0, true, xmin);
++      hk_conservative_clip_plane(b, poly_b, cnt_b, poly_a, cnt_a, 0, false, xmax);
++      hk_conservative_clip_plane(b, poly_a, cnt_a, poly_b, cnt_b, 1, true, ymin);
++      hk_conservative_clip_plane(b, poly_b, cnt_b, poly_a, cnt_a, 1, false, ymax);
++
++      nir_def *n_out = nir_load_var(b, cnt_a);
++      nir_push_if(b, nir_uge_imm(b, n_out, 3));
++      {
++         nir_variable *kv =
++            nir_local_variable_create(b->impl, glsl_uint_type(), "ek");
++         nir_store_var(b, kv, nir_imm_int(b, 0), 1);
++
++         nir_push_loop(b);
++         {
++            nir_def *k = nir_load_var(b, kv);
++            nir_push_if(b, nir_uge(b, k, n_out));
++            nir_jump(b, nir_jump_break);
++            nir_pop_if(b, NULL);
++
++            nir_def *is_odd = nir_ine_imm(b, nir_iand_imm(b, k, 1), 0);
++            nir_def *odd_idx = nir_ushr_imm(b, nir_iadd_imm(b, k, 1), 1);
++            nir_def *even_idx = nir_isub(b, n_out, nir_ushr_imm(b, k, 1));
++            nir_def *vidx = nir_bcsel(b, nir_ieq_imm(b, k, 0), nir_imm_int(b, 0),
++                                      nir_bcsel(b, is_odd, odd_idx, even_idx));
++
++            nir_def *pt = nir_load_deref(
++               b, nir_build_deref_array(b, nir_build_deref_var(b, poly_a), vidx));
++            nir_def *px = nir_channel(b, pt, 0);
++            nir_def *py = nir_channel(b, pt, 1);
++
++            nir_def *l0 = nir_fmul(b,
++               nir_fsub(b,
++                  nir_fmul(b, nir_fsub(b, a1x, px), nir_fsub(b, a2y, py)),
++                  nir_fmul(b, nir_fsub(b, a2x, px), nir_fsub(b, a1y, py))),
++               inv_det);
++            nir_def *l1 = nir_fmul(b,
++               nir_fsub(b,
++                  nir_fmul(b, nir_fsub(b, a2x, px), nir_fsub(b, a0y, py)),
++                  nir_fmul(b, nir_fsub(b, a0x, px), nir_fsub(b, a2y, py))),
++               inv_det);
++            nir_def *l2 = nir_fsub(b, nir_imm_float(b, 1.0f), nir_fadd(b, l0, l1));
++
++            nir_def *iw = nir_fadd(b,
++               nir_fadd(b, nir_fmul(b, l0, inv_w[0]), nir_fmul(b, l1, inv_w[1])),
++               nir_fmul(b, l2, inv_w[2]));
++            nir_def *w_lin = nir_fadd(b,
++               nir_fadd(b, nir_fmul(b, l0, w[0]), nir_fmul(b, l1, w[1])),
++               nir_fmul(b, l2, w[2]));
++            nir_def *w_out = nir_bcsel(
++               b, nir_fgt_imm(b, iw, 1e-6f), nir_frcp(b, iw),
++               nir_fmax(b, w_lin, nir_imm_float(b, 1e-6f)));
++            nir_def *z_out = nir_fadd(b,
++               nir_fadd(b, nir_fmul(b, l0, z_ndc[0]), nir_fmul(b, l1, z_ndc[1])),
++               nir_fmul(b, l2, z_ndc[2]));
++            nir_def *pos_out = nir_vec4(b, nir_fmul(b, px, w_out),
++                                           nir_fmul(b, py, w_out),
++                                           nir_fmul(b, z_out, w_out), w_out);
++
++            nir_def *k0 = nir_fmul(b, nir_fmul(b, l0, inv_w[0]), w_out);
++            nir_def *k1 = nir_fmul(b, nir_fmul(b, l1, inv_w[1]), w_out);
++            nir_def *k2 = nir_fmul(b, nir_fmul(b, l2, inv_w[2]), w_out);
++
++            hk_conservative_emit_vertex(b, key, outputs, in_vals, flat_outputs,
++                                        indices, weight_slots, pos_out, k0, k1,
++                                        k2, l0, l1);
++            nir_store_var(b, kv, nir_iadd_imm(b, k, 1), 1);
++         }
++         nir_pop_loop(b, NULL);
++         nir_end_primitive(b, 0);
++      }
++      nir_pop_if(b, NULL);
++   }
++   nir_push_else(b, NULL);
++   {
++      nir_def *any_w_pos = nir_ior(
++         b, nir_ior(b, nir_flt(b, eps, w[0]), nir_flt(b, eps, w[1])),
++         nir_flt(b, eps, w[2]));
++      nir_def *near_cross =
++         nir_iand(b, nir_iand(b, nir_inot(b, w_pos), has_size), any_w_pos);
++
++      nir_push_if(b, near_cross);
++      {
++         /* Near-plane-crossing triangle (some vertex w <= 0, at least one
++          * w > eps): clip in 4D clip space against w >= eps and an expanded
++          * NDC guard band [-1 - 2*hx, 1 + 2*hx] x [-1 - 2*hy, 1 + 2*hy] so
++          * projected NDC coordinates stay bounded for float32 precision, then
++          * form the exact half-pixel Minkowski sum by clipping the expanded
++          * AABB against every dilated edge half-plane. */
++         nir_variable *clip_a = nir_local_variable_create(
++            b->impl,
++            glsl_array_type(glsl_vec4_type(), HK_CONSERVATIVE_CLIP_MAX_VERTS, 0),
++            "clip_a");
++         nir_variable *clip_b = nir_local_variable_create(
++            b->impl,
++            glsl_array_type(glsl_vec4_type(), HK_CONSERVATIVE_CLIP_MAX_VERTS, 0),
++            "clip_b");
++         nir_variable *ccnt_a =
++            nir_local_variable_create(b->impl, glsl_uint_type(), "ccnt_a");
++         nir_variable *ccnt_b =
++            nir_local_variable_create(b->impl, glsl_uint_type(), "ccnt_b");
++
++         nir_store_deref(
++            b, nir_build_deref_array_imm(b, nir_build_deref_var(b, clip_a), 0),
++            p0, 0xf);
++         nir_store_deref(
++            b, nir_build_deref_array_imm(b, nir_build_deref_var(b, clip_a), 1),
++            p1, 0xf);
++         nir_store_deref(
++            b, nir_build_deref_array_imm(b, nir_build_deref_var(b, clip_a), 2),
++            p2, 0xf);
++         nir_store_var(b, ccnt_a, nir_imm_int(b, 3), 1);
++
++         nir_def *gx = nir_fadd_imm(b, nir_fmul_imm(b, hx, 2.0f), 1.0f);
++         nir_def *gy = nir_fadd_imm(b, nir_fmul_imm(b, hy, 2.0f), 1.0f);
++
++         hk_conservative_clip_4d(b, clip_a, ccnt_a, clip_b, ccnt_b,
++                                 HK_CLIP_4D_W_MIN, eps);
++         hk_conservative_clip_4d(b, clip_b, ccnt_b, clip_a, ccnt_a,
++                                 HK_CLIP_4D_X_MIN, gx);
++         hk_conservative_clip_4d(b, clip_a, ccnt_a, clip_b, ccnt_b,
++                                 HK_CLIP_4D_X_MAX, gx);
++         hk_conservative_clip_4d(b, clip_b, ccnt_b, clip_a, ccnt_a,
++                                 HK_CLIP_4D_Y_MIN, gy);
++         hk_conservative_clip_4d(b, clip_a, ccnt_a, clip_b, ccnt_b,
++                                 HK_CLIP_4D_Y_MAX, gy);
++
++         nir_def *cn = nir_load_var(b, ccnt_b);
++         nir_push_if(b, nir_uge_imm(b, cn, 3));
++         {
++            nir_variable *ndc_arr = nir_local_variable_create(
++               b->impl,
++               glsl_array_type(glsl_vec2_type(), HK_CONSERVATIVE_CLIP_MAX_VERTS,
++                               0),
++               "ndc_arr");
++            nir_variable *vxmin =
++               nir_local_variable_create(b->impl, glsl_float_type(), "nxmin");
++            nir_variable *vxmax =
++               nir_local_variable_create(b->impl, glsl_float_type(), "nxmax");
++            nir_variable *vymin =
++               nir_local_variable_create(b->impl, glsl_float_type(), "nymin");
++            nir_variable *vymax =
++               nir_local_variable_create(b->impl, glsl_float_type(), "nymax");
++            nir_variable *pi =
++               nir_local_variable_create(b->impl, glsl_uint_type(), "pi");
++
++            nir_store_var(b, vxmin, nir_imm_float(b, 1e30f), 1);
++            nir_store_var(b, vxmax, nir_imm_float(b, -1e30f), 1);
++            nir_store_var(b, vymin, nir_imm_float(b, 1e30f), 1);
++            nir_store_var(b, vymax, nir_imm_float(b, -1e30f), 1);
++            nir_store_var(b, pi, nir_imm_int(b, 0), 1);
++
++            nir_push_loop(b);
++            {
++               nir_def *i = nir_load_var(b, pi);
++               nir_push_if(b, nir_uge(b, i, cn));
++               nir_jump(b, nir_jump_break);
++               nir_pop_if(b, NULL);
++
++               nir_def *v = nir_load_deref(
++                  b,
++                  nir_build_deref_array(b, nir_build_deref_var(b, clip_b), i));
++               nir_def *iw = nir_frcp(b, nir_fmax(b, nir_channel(b, v, 3), eps));
++               nir_def *nx = nir_fmul(b, nir_channel(b, v, 0), iw);
++               nir_def *ny = nir_fmul(b, nir_channel(b, v, 1), iw);
++               nir_store_deref(
++                  b,
++                  nir_build_deref_array(b, nir_build_deref_var(b, ndc_arr), i),
++                  nir_vec2(b, nx, ny), 0x3);
++               nir_store_var(b, vxmin, nir_fmin(b, nir_load_var(b, vxmin), nx),
++                             1);
++               nir_store_var(b, vxmax, nir_fmax(b, nir_load_var(b, vxmax), nx),
++                             1);
++               nir_store_var(b, vymin, nir_fmin(b, nir_load_var(b, vymin), ny),
++                             1);
++               nir_store_var(b, vymax, nir_fmax(b, nir_load_var(b, vymax), ny),
++                             1);
++               nir_store_var(b, pi, nir_iadd_imm(b, i, 1), 1);
++            }
++            nir_pop_loop(b, NULL);
++
++            nir_variable *area2_v =
++               nir_local_variable_create(b->impl, glsl_float_type(), "area2");
++            nir_store_var(b, area2_v, nir_imm_float(b, 0.0f), 1);
++            nir_store_var(b, pi, nir_imm_int(b, 0), 1);
++
++            nir_push_loop(b);
++            {
++               nir_def *i = nir_load_var(b, pi);
++               nir_push_if(b, nir_uge(b, i, cn));
++               nir_jump(b, nir_jump_break);
++               nir_pop_if(b, NULL);
++
++               nir_def *i_next = nir_iadd_imm(b, i, 1);
++               nir_def *j =
++                  nir_bcsel(b, nir_ieq(b, i_next, cn), nir_imm_int(b, 0), i_next);
++               nir_def *q0 = nir_load_deref(
++                  b,
++                  nir_build_deref_array(b, nir_build_deref_var(b, ndc_arr), i));
++               nir_def *q1 = nir_load_deref(
++                  b,
++                  nir_build_deref_array(b, nir_build_deref_var(b, ndc_arr), j));
++               nir_def *cross = nir_fsub(
++                  b,
++                  nir_fmul(b, nir_channel(b, q0, 0), nir_channel(b, q1, 1)),
++                  nir_fmul(b, nir_channel(b, q1, 0), nir_channel(b, q0, 1)));
++               nir_store_var(b, area2_v,
++                             nir_fadd(b, nir_load_var(b, area2_v), cross), 1);
++               nir_store_var(b, pi, i_next, 1);
++            }
++            nir_pop_loop(b, NULL);
++
++            /* Scale original clip-space vertices by max(|w|) so the 3x3
++             * homogeneous matrix adjugate avoids float32 under/overflow. */
++            nir_def *scale = nir_fmax(
++               b, nir_fabs(b, w[0]),
++               nir_fmax(b, nir_fabs(b, w[1]), nir_fabs(b, w[2])));
++            nir_def *inv_s = nir_frcp(b, scale);
++            nir_def *sp0 = nir_fmul(b, p0, inv_s);
++            nir_def *sp1 = nir_fmul(b, p1, inv_s);
++            nir_def *sp2 = nir_fmul(b, p2, inv_s);
++
++            nir_def *col0 = nir_vec3(b, nir_channel(b, sp0, 0),
++                                     nir_channel(b, sp0, 1),
++                                     nir_channel(b, sp0, 3));
++            nir_def *col1 = nir_vec3(b, nir_channel(b, sp1, 0),
++                                     nir_channel(b, sp1, 1),
++                                     nir_channel(b, sp1, 3));
++            nir_def *col2 = nir_vec3(b, nir_channel(b, sp2, 0),
++                                     nir_channel(b, sp2, 1),
++                                     nir_channel(b, sp2, 3));
++            nir_def *c0 = hk_conservative_cross3(b, col1, col2);
++            nir_def *c1 = hk_conservative_cross3(b, col2, col0);
++            nir_def *c2 = hk_conservative_cross3(b, col0, col1);
++            nir_def *det_m = nir_fdot3(b, col0, c0);
++
++            nir_def *area2 = nir_load_var(b, area2_v);
++            nir_def *near_valid =
++               nir_iand(b, nir_fgt_imm(b, nir_fabs(b, area2), 1e-12f),
++                        nir_fgt_imm(b, nir_fabs(b, det_m), 1e-12f));
++
++            nir_push_if(b, near_valid);
++            {
++               nir_def *sgn = nir_bcsel(b, nir_fgt_imm(b, area2, 0.0f),
++                                        nir_imm_float(b, 1.0f),
++                                        nir_imm_float(b, -1.0f));
++               nir_def *xmin = nir_fsub(b, nir_load_var(b, vxmin), hx);
++               nir_def *xmax = nir_fadd(b, nir_load_var(b, vxmax), hx);
++               nir_def *ymin = nir_fsub(b, nir_load_var(b, vymin), hy);
++               nir_def *ymax = nir_fadd(b, nir_load_var(b, vymax), hy);
++
++               nir_variable *poly_a = nir_local_variable_create(
++                  b->impl,
++                  glsl_array_type(glsl_vec2_type(),
++                                  HK_CONSERVATIVE_OUT_MAX_VERTS, 0),
++                  "npoly_a");
++               nir_variable *poly_b = nir_local_variable_create(
++                  b->impl,
++                  glsl_array_type(glsl_vec2_type(),
++                                  HK_CONSERVATIVE_OUT_MAX_VERTS, 0),
++                  "npoly_b");
++               nir_variable *cnt_a = nir_local_variable_create(
++                  b->impl, glsl_uint_type(), "ncnt_a");
++               nir_variable *cnt_b = nir_local_variable_create(
++                  b->impl, glsl_uint_type(), "ncnt_b");
++
++               nir_def *ccw = nir_fgt_imm(b, area2, 0.0f);
++               nir_store_deref(
++                  b,
++                  nir_build_deref_array_imm(b, nir_build_deref_var(b, poly_a),
++                                            0),
++                  nir_vec2(b, xmin, ymin), 0x3);
++               nir_store_deref(
++                  b,
++                  nir_build_deref_array_imm(b, nir_build_deref_var(b, poly_a),
++                                            1),
++                  nir_bcsel(b, ccw, nir_vec2(b, xmax, ymin),
++                            nir_vec2(b, xmin, ymax)),
++                  0x3);
++               nir_store_deref(
++                  b,
++                  nir_build_deref_array_imm(b, nir_build_deref_var(b, poly_a),
++                                            2),
++                  nir_vec2(b, xmax, ymax), 0x3);
++               nir_store_deref(
++                  b,
++                  nir_build_deref_array_imm(b, nir_build_deref_var(b, poly_a),
++                                            3),
++                  nir_bcsel(b, ccw, nir_vec2(b, xmin, ymax),
++                            nir_vec2(b, xmax, ymin)),
++                  0x3);
++               nir_store_var(b, cnt_a, nir_imm_int(b, 4), 1);
++
++               nir_variable *ei =
++                  nir_local_variable_create(b->impl, glsl_uint_type(), "nei");
++               nir_store_var(b, ei, nir_imm_int(b, 0), 1);
++
++               nir_push_loop(b);
++               {
++                  nir_def *e = nir_load_var(b, ei);
++                  nir_push_if(b, nir_uge(b, e, cn));
++                  nir_jump(b, nir_jump_break);
++                  nir_pop_if(b, NULL);
++
++                  nir_def *e_next = nir_iadd_imm(b, e, 1);
++                  nir_def *ej = nir_bcsel(b, nir_ieq(b, e_next, cn),
++                                          nir_imm_int(b, 0), e_next);
++                  nir_def *q0 = nir_load_deref(
++                     b, nir_build_deref_array(
++                           b, nir_build_deref_var(b, ndc_arr), e));
++                  nir_def *q1 = nir_load_deref(
++                     b, nir_build_deref_array(
++                           b, nir_build_deref_var(b, ndc_arr), ej));
++                  nir_def *ex =
++                     nir_fsub(b, nir_channel(b, q1, 0), nir_channel(b, q0, 0));
++                  nir_def *ey =
++                     nir_fsub(b, nir_channel(b, q1, 1), nir_channel(b, q0, 1));
++                  nir_def *elen =
++                     nir_fadd(b, nir_fabs(b, ex), nir_fabs(b, ey));
++
++                  nir_push_if(b, nir_fgt_imm(b, elen, 1e-12f));
++                  {
++                     nir_def *enx = nir_fmul(b, sgn, nir_fneg(b, ey));
++                     nir_def *eny = nir_fmul(b, sgn, ex);
++                     nir_def *ed0 = nir_fneg(
++                        b, nir_fadd(b, nir_fmul(b, enx, nir_channel(b, q0, 0)),
++                                    nir_fmul(b, eny, nir_channel(b, q0, 1))));
++                     nir_def *epad =
++                        nir_fadd(b, nir_fmul(b, nir_fabs(b, enx), hx),
++                                 nir_fmul(b, nir_fabs(b, eny), hy));
++                     nir_def *end = nir_fadd(b, ed0, epad);
++
++                     hk_conservative_clip_halfplane(b, poly_a, cnt_a, poly_b,
++                                                    cnt_b, enx, eny, end);
++
++                     nir_def *nb = nir_load_var(b, cnt_b);
++                     nir_store_var(b, cnt_a, nb, 1);
++                     nir_variable *ci = nir_local_variable_create(
++                        b->impl, glsl_uint_type(), "nci");
++                     nir_store_var(b, ci, nir_imm_int(b, 0), 1);
++                     nir_push_loop(b);
++                     {
++                        nir_def *c = nir_load_var(b, ci);
++                        nir_push_if(b, nir_uge(b, c, nb));
++                        nir_jump(b, nir_jump_break);
++                        nir_pop_if(b, NULL);
++
++                        nir_def *cp = nir_load_deref(
++                           b, nir_build_deref_array(
++                                 b, nir_build_deref_var(b, poly_b), c));
++                        nir_store_deref(
++                           b,
++                           nir_build_deref_array(
++                              b, nir_build_deref_var(b, poly_a), c),
++                           cp, 0x3);
++                        nir_store_var(b, ci, nir_iadd_imm(b, c, 1), 1);
++                     }
++                     nir_pop_loop(b, NULL);
++                  }
++                  nir_pop_if(b, NULL);
++
++                  nir_store_var(b, ei, e_next, 1);
++               }
++               nir_pop_loop(b, NULL);
++
++               nir_def *n_out = nir_load_var(b, cnt_a);
++               nir_push_if(b, nir_uge_imm(b, n_out, 3));
++               {
++                  nir_def *inv_det_m = nir_frcp(b, det_m);
++                  nir_def *sp0z = nir_channel(b, sp0, 2);
++                  nir_def *sp1z = nir_channel(b, sp1, 2);
++                  nir_def *sp2z = nir_channel(b, sp2, 2);
++                  nir_variable *kv = nir_local_variable_create(
++                     b->impl, glsl_uint_type(), "nek");
++                  nir_store_var(b, kv, nir_imm_int(b, 0), 1);
++
++                  nir_push_loop(b);
++                  {
++                     nir_def *k = nir_load_var(b, kv);
++                     nir_push_if(b, nir_uge(b, k, n_out));
++                     nir_jump(b, nir_jump_break);
++                     nir_pop_if(b, NULL);
++
++                     nir_def *is_odd =
++                        nir_ine_imm(b, nir_iand_imm(b, k, 1), 0);
++                     nir_def *odd_idx =
++                        nir_ushr_imm(b, nir_iadd_imm(b, k, 1), 1);
++                     nir_def *even_idx =
++                        nir_isub(b, n_out, nir_ushr_imm(b, k, 1));
++                     nir_def *vidx = nir_bcsel(
++                        b, nir_ieq_imm(b, k, 0), nir_imm_int(b, 0),
++                        nir_bcsel(b, is_odd, odd_idx, even_idx));
++
++                     nir_def *pt = nir_load_deref(
++                        b, nir_build_deref_array(
++                              b, nir_build_deref_var(b, poly_a), vidx));
++                     nir_def *px = nir_channel(b, pt, 0);
++                     nir_def *py = nir_channel(b, pt, 1);
++                     nir_def *q = nir_vec3(b, px, py, nir_imm_float(b, 1.0f));
++
++                     nir_def *r0 = nir_fdot3(b, c0, q);
++                     nir_def *r1 = nir_fdot3(b, c1, q);
++                     nir_def *r2 = nir_fdot3(b, c2, q);
++                     nir_def *u0 = nir_fmul(b, r0, inv_det_m);
++                     nir_def *u1 = nir_fmul(b, r1, inv_det_m);
++                     nir_def *u2 = nir_fmul(b, r2, inv_det_m);
++                     nir_def *iw_scaled = nir_fadd(b, nir_fadd(b, u0, u1), u2);
++                     nir_def *iw_safe = nir_fmax(b, iw_scaled, eps);
++                     nir_def *inv_iw = nir_frcp(b, iw_safe);
++                     nir_def *w_out = nir_fmul(b, scale, inv_iw);
++                     nir_def *z_out = nir_fadd(
++                        b,
++                        nir_fadd(b, nir_fmul(b, u0, sp0z),
++                                 nir_fmul(b, u1, sp1z)),
++                        nir_fmul(b, u2, sp2z));
++                     nir_def *pos_out = nir_vec4(
++                        b, nir_fmul(b, px, w_out), nir_fmul(b, py, w_out),
++                        nir_fmul(b, z_out, w_out), w_out);
++
++                     nir_def *k0 = nir_fmul(b, u0, inv_iw);
++                     nir_def *k1 = nir_fmul(b, u1, inv_iw);
++                     nir_def *k2 =
++                        nir_fsub(b, nir_imm_float(b, 1.0f), nir_fadd(b, k0, k1));
++
++                     hk_conservative_emit_vertex(b, key, outputs, in_vals,
++                                                 flat_outputs, indices,
++                                                 weight_slots, pos_out, k0, k1,
++                                                 k2, k0, k1);
++                     nir_store_var(b, kv, nir_iadd_imm(b, k, 1), 1);
++                  }
++                  nir_pop_loop(b, NULL);
++                  nir_end_primitive(b, 0);
++               }
++               nir_pop_if(b, NULL);
++            }
++            nir_pop_if(b, NULL);
++         }
++         nir_pop_if(b, NULL);
++      }
++      nir_push_else(b, NULL);
++      {
++         /* Zero viewport or degenerate all-w>0 triangle: emit unchanged (all
++          * w <= eps triangles behind the near plane are culled with 0 verts). */
++         nir_push_if(b, nir_ior(b, nir_inot(b, has_size), w_pos));
++         {
++            for (unsigned v = 0; v < 3; ++v) {
++               u_foreach_bit64(loc, outputs) {
++                  unsigned adjusted_loc = loc;
++                  nir_def *offset = zero;
++                  unsigned num_slots = 1;
++                  unsigned comps = key->output_components[loc];
++                  if (loc == VARYING_SLOT_CLIP_DIST1 ||
++                      loc == VARYING_SLOT_CULL_DIST1) {
++                     adjusted_loc--;
++                     offset = one;
++                  }
++                  if (adjusted_loc == VARYING_SLOT_CLIP_DIST0 ||
++                      adjusted_loc == VARYING_SLOT_CULL_DIST0) {
++                     num_slots = key->cull_distance_array_size +
++                                 key->clip_distance_array_size;
++                     comps = (loc > adjusted_loc) ? (num_slots - 4)
++                                                  : MIN2(num_slots, 4);
++                  }
++                  nir_io_semantics sem = {
++                     .location = adjusted_loc,
++                     .num_slots = num_slots,
++                  };
++                  nir_alu_type type = (loc == VARYING_SLOT_POS)
++                                         ? nir_type_float32
++                                         : key->output_types[loc];
++                  for (unsigned c = 0; c < comps; ++c) {
++                     nir_store_output(b, nir_channel(b, in_vals[loc][v], c),
++                                      offset, .io_semantics = sem,
++                                      .src_type = type, .component = c);
++                  }
++               }
++               if (indices) {
++                  nir_store_output(b, indices, zero, .write_mask = 0x7,
++                                   .src_type = nir_type_uint32,
++                                   .io_semantics.location =
++                                      POLY_VERTEX_INDEX_SLOT,
++                                   .io_semantics.num_slots = 1);
++               }
++               u_foreach_bit(wslot, key->barycentrics) {
++                  nir_store_output(b, nir_imm_vec2(b, v == 0, v == 1), zero,
++                                   .write_mask = 0x3,
++                                   .src_type = nir_type_float32,
++                                   .io_semantics.location =
++                                      weight_slots[wslot],
++                                   .io_semantics.num_slots = 1);
++               }
++               nir_emit_vertex(b, 0);
++            }
++            nir_end_primitive(b, 0);
++         }
++         nir_pop_if(b, NULL);
++      }
++      nir_pop_if(b, NULL);
++   }
++   nir_pop_if(b, NULL);
++
++   NIR_PASS(_, s, nir_lower_indirect_derefs_to_if_else_trees, nir_var_function_temp, UINT32_MAX);
++   NIR_PASS(_, s, nir_lower_vars_to_ssa);
+ }
+ 
+ static void
+@@ -21241,20 +22607,90 @@
+        !IS_SHADER_DIRTY(FRAGMENT) &&
+        !IS_SHADER_DIRTY(TESS_CTRL) && !IS_SHADER_DIRTY(TESS_EVAL) &&
+        !IS_DIRTY(RS_LINE_STIPPLE_ENABLE) && !IS_DIRTY(RS_LINE_MODE) &&
++       !IS_DIRTY(RS_CONSERVATIVE_MODE) && !IS_DIRTY(RS_POLYGON_MODE) &&
+        !(IS_DIRTY(IA_PRIMITIVE_TOPOLOGY) &&
+-         ((gs && gs->is_passthrough) || dyn->rs.line.stipple.enable)))
++         ((gs && gs->is_passthrough) || dyn->rs.line.stipple.enable ||
++          dyn->rs.conservative_mode ==
++             VK_CONSERVATIVE_RASTERIZATION_MODE_OVERESTIMATE_EXT)))
+       return;
+ 
+-   /* If there's an application geometry shader, there's nothing to un/bind */
+-   if (gs && !gs->is_passthrough)
++   /* If there's an application geometry shader, bind or clear the chained
++    * conservative overestimate passthrough GS without replacing the user GS. */
++   if (gs && !gs->is_passthrough) {
++      const bool user_gs_cons = hk_conservative_rast_user_gs_active(cmd);
++      if (!user_gs_cons) {
++         if (gfx->conservative_gs != NULL) {
++            gfx->conservative_gs = NULL;
++            gfx->shaders_dirty |= BITFIELD_BIT(MESA_SHADER_GEOMETRY);
++            gfx->dirty |= HK_DIRTY_VARYINGS;
++         }
++         return;
++      }
++
++      const uint64_t per_vertex =
++         hk_any_variant(gfx->shaders[MESA_SHADER_FRAGMENT])
++            ->info.fs.per_vertex_inputs;
++      struct hk_shader *rast_sw = hk_rast_sw_gs_variant(gs);
++      size_t key_size = poly_passthrough_gs_key_size(0);
++      struct poly_passthrough_gs_key *key = alloca(key_size);
++      *key = (struct poly_passthrough_gs_key){
++         .prim = MESA_PRIM_TRIANGLES,
++         .outputs = rast_sw->b.info.outputs & ~per_vertex,
++         .clip_distance_array_size = rast_sw->info.clip_distance_array_size,
++         .cull_distance_array_size = rast_sw->info.cull_distance_array_size,
++         .vertex_indices = per_vertex != 0,
++         .barycentrics =
++            (per_vertex & BITFIELD64_BIT(POLY_BARYCENTRIC_SLOT) ? 1 : 0) |
++            (per_vertex & BITFIELD64_BIT(POLY_BARYCENTRIC_NOPERSPECTIVE_SLOT)
++                ? 2
++                : 0),
++      };
++      for (uint32_t i = 0; i < NUM_TOTAL_VARYING_SLOTS; i++) {
++         unsigned num_comps = 0;
++         switch (i) {
++         case VARYING_SLOT_TESS_LEVEL_OUTER:
++         case VARYING_SLOT_TESS_LEVEL_INNER:
++         case VARYING_SLOT_BOUNDING_BOX1:
++            num_comps = 4;
++            break;
++         default:
++            num_comps = nir_slot_num_components(i, MESA_SHADER_VERTEX);
++            break;
++         }
++         key->output_components[i] = num_comps ?: 4;
++         key->output_types[i] = nir_type_uint32;
++      }
++
++      VkResult result;
++      struct hk_api_shader *cons = hk_meta_shader(
++         hk_cmd_buffer_device(cmd), hk_nir_passthrough_gs_conservative, key,
++         key_size, &result);
++      if (!cons) {
++         vk_command_buffer_set_error(&cmd->vk, result);
++         return;
++      }
++      cons->is_passthrough = true;
++      if (gfx->conservative_gs != cons) {
++         gfx->conservative_gs = cons;
++         gfx->shaders_dirty |= BITFIELD_BIT(MESA_SHADER_GEOMETRY);
++         gfx->dirty |= HK_DIRTY_VARYINGS;
++      }
+       return;
++   }
+ 
++   if (gfx->conservative_gs != NULL) {
++      gfx->conservative_gs = NULL;
++      gfx->shaders_dirty |= BITFIELD_BIT(MESA_SHADER_GEOMETRY);
++      gfx->dirty |= HK_DIRTY_VARYINGS;
++   }
++
+    /* Determine if we need a geometry shader to emulate XFB, stippled Bresenham
+-    * lines, or to rasterize a TES whose native ray queries run in its compute
+-    * variant (the queries and the application's stores then execute before
+-    * rasterization, and the passthrough's raster program replays outputs
+-    * only). */
++    * lines, conservative overestimate rasterization, or to rasterize a TES
++    * whose native ray queries run in its compute variant (the queries and the
++    * application's stores then execute before rasterization, and the
++    * passthrough's raster program replays outputs only). */
+    const bool line_stipple = hk_line_stipple_active(cmd);
++   const bool conservative = hk_conservative_rast_active(cmd);
+    /* A fragment shader reading PerVertexKHR inputs reads them from the
+     * vertex output buffer, where the passthrough's vertices point it. */
+    const uint64_t per_vertex =
+@@ -21262,7 +22698,8 @@
+          ->info.fs.per_vertex_inputs;
+    struct hk_api_shader *last = gfx->shaders[MESA_SHADER_TESS_EVAL] ?:
+                                 gfx->shaders[MESA_SHADER_VERTEX];
+-   if ((line_stipple || per_vertex) && last && last->late_desc_lazy_twin &&
++   if ((line_stipple || conservative || per_vertex) && last &&
++       last->late_desc_lazy_twin &&
+        (last->border_source || last->minmax_source || last->min_lod_source ||
+         last->lod_bias_source)) {
+       struct hk_api_shader *promoted =
+@@ -21274,7 +22711,7 @@
+    }
+    /* A vertex stage compiled without the fragment shader compiles its compute
+     * variant on the first draw that needs it. */
+-   if ((line_stipple || per_vertex) &&
++   if ((line_stipple || conservative || per_vertex) &&
+        !last->variants[HK_VS_VARIANT_SW].compiled) {
+       if (!last->sw_vs_source ||
+           !hk_sw_vs_twin(hk_cmd_buffer_device(cmd), last)) {
+@@ -21291,7 +22728,7 @@
+                           hk_cmd_buffer_device(cmd));
+    /* A spilling VS/TES on a queue without vertex scratch runs once on the
+     * compute engine. The passthrough rasterizes its saved outputs. */
+-   bool needs_gs = xfb_outputs || tes_rq || line_stipple ||
++   bool needs_gs = xfb_outputs || tes_rq || line_stipple || conservative ||
+       hk_vertex_scratch_needs_compute(&hk_cmd_buffer_device(cmd)->dev,
+                                       &last->variants[HK_VS_VARIANT_HW]);
+    needs_gs |= per_vertex != 0;
+@@ -21361,8 +22798,9 @@
+ 
+    VkResult result;
+    gs = hk_meta_shader(dev,
+-                       line_stipple ? hk_nir_passthrough_gs_line_stipple
+-                                    : hk_nir_passthrough_gs_native,
++                       conservative ? hk_nir_passthrough_gs_conservative
++                       : line_stipple ? hk_nir_passthrough_gs_line_stipple
++                                      : hk_nir_passthrough_gs_native,
+                        key, key_size, &result);
+    if (!gs) {
+       vk_command_buffer_set_error(&cmd->vk, result);
+@@ -21695,7 +23133,8 @@
+ 
+    /* TODO: Try to reduce draw overhead of this */
+    if (unlikely(gfx->shaders_dirty || IS_DIRTY(IA_PRIMITIVE_TOPOLOGY) ||
+-                IS_DIRTY(RS_LINE_STIPPLE_ENABLE) || IS_DIRTY(RS_LINE_MODE)) &&
++                IS_DIRTY(RS_LINE_STIPPLE_ENABLE) || IS_DIRTY(RS_LINE_MODE) ||
++                IS_DIRTY(RS_CONSERVATIVE_MODE) || IS_DIRTY(RS_POLYGON_MODE)) &&
+        !gfx->shaders[MESA_SHADER_MESH]) {
+       if (IS_SHADER_DIRTY(FRAGMENT) || IS_SHADER_DIRTY(GEOMETRY))
+          hk_select_per_vertex(cmd, MESA_SHADER_GEOMETRY, gfx->gs_base);
+@@ -24794,7 +26233,8 @@
+                        prims_generated);
+       bool gs_batch = false;
+       if (geom && !tess && !ia_stats && !draw.restart &&
+-          !hk_line_stipple_active(cmd)) {
++          !hk_line_stipple_active(cmd) &&
++          !hk_conservative_rast_active(cmd)) {
+          const struct hk_shader *gs_main =
+             hk_main_gs_variant(cmd->state.gfx.shaders[MESA_SHADER_GEOMETRY]);
+          const struct hk_shader *gs_vs =
+@@ -24842,8 +26282,12 @@
+                                geom ? 0 : prims_generated, tess_batch);
+       }
+ 
+-      if (geom)
+-         draw = hk_launch_gs_prerast(cmd, ccs, draw, gs_batch);
++      if (geom) {
++         if (cmd->state.gfx.conservative_gs)
++            draw = hk_launch_user_gs_conservative(cmd, ccs, draw);
++         else
++            draw = hk_launch_gs_prerast(cmd, ccs, draw, gs_batch);
++      }
+ 
+       if (adj) {
+          assert(!geom && "geometry shaders handle adj directly");
+diff --git a/src/aurora/vulkan/hk_descriptor_set.c b/src/aurora/vulkan/hk_descriptor_set.c
+--- a/src/aurora/vulkan/hk_descriptor_set.c
++++ b/src/aurora/vulkan/hk_descriptor_set.c
+@@ -172,6 +172,39 @@
+    }
+ }
+ 
++/* Between hk_descriptor_updates_begin() and hk_descriptor_updates_end() the
++ * updates of this thread share one fence, issued by the end. Only for sets
++ * that neither the GPU nor another thread reads before the end: update_seq is
++ * bumped before the fence. */
++static __thread bool hk_desc_fence_shared;
++static __thread bool hk_desc_fence_owed;
++
++void
++hk_descriptor_updates_begin(void)
++{
++   assert(!hk_desc_fence_shared);
++   hk_desc_fence_shared = true;
++}
++
++void
++hk_descriptor_updates_end(void)
++{
++   hk_desc_fence_shared = false;
++   if (hk_desc_fence_owed) {
++      util_post_flush_fence();
++      hk_desc_fence_owed = false;
++   }
++}
++
++static inline void
++hk_desc_publish_fence(void)
++{
++   if (hk_desc_fence_shared)
++      hk_desc_fence_owed = true;
++   else
++      util_post_flush_fence();
++}
++
+ /* Complete any pending cache cleans on the writing PE before the descriptors
+  * become visible to the GPU or to another thread via update_seq. On AArch64 a
+  * DSB only guarantees completion of DC CVAC executed by the same PE, so the
+@@ -181,7 +214,7 @@
+ {
+    hk_desc_publish_batch_flush(batch);
+    if (batch->cleaned) {
+-      util_post_flush_fence();
++      hk_desc_publish_fence();
+       batch->cleaned = false;
+    }
+ }
+@@ -196,7 +229,7 @@
+    if (batch->set == set)
+       hk_desc_publish_batch_flush(batch);
+    if (batch->cleaned) {
+-      util_post_flush_fence();
++      hk_desc_publish_fence();
+       batch->cleaned = false;
+    }
+    p_atomic_inc(&set->update_seq);
+diff --git a/src/aurora/vulkan/hk_descriptor_set.h b/src/aurora/vulkan/hk_descriptor_set.h
+--- a/src/aurora/vulkan/hk_descriptor_set.h
++++ b/src/aurora/vulkan/hk_descriptor_set.h
+@@ -277,3 +277,8 @@
+    struct hk_push_descriptor_set *push_set,
+    struct hk_descriptor_set_layout *layout,
+    const struct vk_descriptor_update_template *template, const void *data);
++
++/* One fence for all descriptor updates of this thread in between, for sets
++ * that nothing reads before the end. Not nested. */
++void hk_descriptor_updates_begin(void);
++void hk_descriptor_updates_end(void);
+diff --git a/src/aurora/vulkan/hk_device.h b/src/aurora/vulkan/hk_device.h
+--- a/src/aurora/vulkan/hk_device.h
++++ b/src/aurora/vulkan/hk_device.h
+@@ -699,6 +699,7 @@
+     * while preserving genuine +/-Inf (except -Inf->0 on unsigned R11G11B10F)
+     * and NaN. Enabled only by AuroraD3D12; native Vulkan leaves IEEE rounding. */
+    bool d3d12_finite_float_clamp;
++   bool hw_vrs; /* set only by the experimental M5 D3D12 frontend */
+ 
+    struct {
+       struct u_rwlock lock;
+diff --git a/src/aurora/vulkan/hk_device_memory.c b/src/aurora/vulkan/hk_device_memory.c
+--- a/src/aurora/vulkan/hk_device_memory.c
++++ b/src/aurora/vulkan/hk_device_memory.c
+@@ -5,6 +5,7 @@
+  * SPDX-License-Identifier: MIT
+  */
+ #include "hk_device_memory.h"
++#include "hk_android.h"
+ 
+ #include "hk_device.h"
+ #include "hk_agx3b_storage_decomp.h"
+@@ -561,6 +562,10 @@
+ hk_AllocateMemory(VkDevice device, const VkMemoryAllocateInfo *pAllocateInfo,
+                   const VkAllocationCallbacks *pAllocator, VkDeviceMemory *pMem)
+ {
++   if (hk_android_is_ahb_memory(pAllocateInfo))
++      return hk_android_allocate_ahb_memory(device, pAllocateInfo, pAllocator,
++                                            pMem);
++
+    VK_FROM_HANDLE(hk_device, dev, device);
+    struct hk_physical_device *pdev = hk_device_physical(dev);
+    struct hk_device_memory *mem;
+diff --git a/src/aurora/vulkan/hk_image.c b/src/aurora/vulkan/hk_image.c
+--- a/src/aurora/vulkan/hk_image.c
++++ b/src/aurora/vulkan/hk_image.c
+@@ -34,6 +34,8 @@
+ #include "hk_image_layout_core.h"
+ #include "hk_physical_device.h"
+ #include "hk_sync.h"
++#include "hk_android.h"
++#include "vk_android.h"
+ 
+ #include "vk_format.h"
+ #ifdef _WIN32
+@@ -1317,7 +1319,21 @@
+                              "VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT");
+          }
+          ext_mem_props = ax03 ? &hk_ax03_mem_props : &hk_dma_buf_mem_props;
++         break;
++
++#ifdef VK_USE_PLATFORM_ANDROID_KHR
++      case VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID: {
++         VkResult result = vk_android_get_ahb_image_properties(
++            physicalDevice, pImageFormatInfo, pImageFormatProperties);
++         if (result != VK_SUCCESS)
++            return result;
++         /* One linear picture */
++         maxMipLevels = 1;
++         maxArraySize = 1;
++         sampleCounts = VK_SAMPLE_COUNT_1_BIT;
+          break;
++      }
++#endif
+ 
+ #ifdef _WIN32
+       case VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT:
+@@ -1610,6 +1626,20 @@
+        (info->usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) &&
+        !hk_3d_rt_compress_enabled())
+       return false;
++
++   /* On M5 texture reads can go on using old compression metadata after
++    * clears and copies wrote new metadata as plain memory, and no barrier
++    * helps (upstream #4297): flat areas of a picture then show stripes. Until
++    * that is taken over, compress only what no shader or copy reads. */
++   if (info && agx_chip_hal300_path(dev->chip)) {
++      const VkImageStencilUsageCreateInfo *stencil =
++         vk_find_struct_const(info->pNext, IMAGE_STENCIL_USAGE_CREATE_INFO);
++      if ((info->usage | (stencil ? stencil->stencilUsage : 0)) &
++          (VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT |
++           VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT |
++           VK_IMAGE_USAGE_TRANSFER_SRC_BIT))
++         return false;
++   }
+ 
+    /* An image created in VK_IMAGE_LAYOUT_ZERO_INITIALIZED_EXT must read as
+     * zero from its zeroed memory. M5's zeroed compression metadata already
+@@ -1779,11 +1809,11 @@
+       return DRM_FORMAT_MOD_INVALID;
+ }
+ 
++/* The layout of an image whose image->vk is set up already */
+ static VkResult
+-hk_image_init(struct hk_device *dev, struct hk_image *image,
+-              const VkImageCreateInfo *pCreateInfo)
++hk_image_init_layout(struct hk_device *dev, struct hk_image *image,
++                     const VkImageCreateInfo *pCreateInfo)
+ {
+-   vk_image_init(&dev->vk, &image->vk, pCreateInfo);
+ 
+    /* Choose both plane layouts from the application's usage. Adding SAMPLED
+     * for internal MSAA resolves below can otherwise qualify only stencil for
+@@ -2055,6 +2085,40 @@
+    return VK_SUCCESS;
+ }
+ 
++static VkResult
++hk_image_init(struct hk_device *dev, struct hk_image *image,
++              const VkImageCreateInfo *pCreateInfo)
++{
++   vk_image_init(&dev->vk, &image->vk, pCreateInfo);
++   return hk_image_init_layout(dev, image, pCreateInfo);
++}
++
++static void
++hk_image_note_linear(struct hk_device *dev, const struct hk_image *image,
++                     const VkImageCreateInfo *pCreateInfo)
++{
++   if (((image->vk.usage | image->vk.stencil_usage) &
++        (VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT)) &&
++       (pCreateInfo->tiling == VK_IMAGE_TILING_LINEAR ||
++        (pCreateInfo->tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT &&
++         image->planes[0].layout.tiling == AIL_TILING_LINEAR))) {
++      if (p_atomic_xchg(&dev->had_linear_shader_image, 1) == 0 &&
++          dev->host_alias.dynamic)
++         hk_device_patch_linear_image_sites(dev);
++   }
++}
++
++/* The layout of an Android image, which is known only with its buffer */
++VkResult
++hk_image_setup(struct hk_device *dev, struct hk_image *image,
++               const VkImageCreateInfo *pCreateInfo)
++{
++   VkResult result = hk_image_init_layout(dev, image, pCreateInfo);
++   if (result == VK_SUCCESS)
++      hk_image_note_linear(dev, image, pCreateInfo);
++   return result;
++}
++
+ /* VK_EXT_descriptor_buffer capture/replay: an address that replays, the
+  * captured one if there is one. */
+ static struct agx_va *
+@@ -2222,6 +2286,10 @@
+    struct hk_physical_device *pdev = hk_device_physical(dev);
+    struct hk_image *image;
+    VkResult result;
++
++   if (hk_android_is_gralloc_image(pCreateInfo))
++      return hk_android_create_gralloc_image(_device, pCreateInfo, pAllocator,
++                                             pImage);
+ 
+    if (wsi_common_is_swapchain_image(pCreateInfo))
+       return wsi_common_create_swapchain_image(&pdev->wsi_device, pCreateInfo,
+@@ -2293,15 +2361,7 @@
+    if (image->g17p_storage_decomp)
+       p_atomic_inc(&dev->g17p_storage_decomp.stats.admitted);
+ 
+-   if (((image->vk.usage | image->vk.stencil_usage) &
+-        (VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT)) &&
+-       (pCreateInfo->tiling == VK_IMAGE_TILING_LINEAR ||
+-        (pCreateInfo->tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT &&
+-         image->planes[0].layout.tiling == AIL_TILING_LINEAR))) {
+-      if (p_atomic_xchg(&dev->had_linear_shader_image, 1) == 0 &&
+-          dev->host_alias.dynamic)
+-         hk_device_patch_linear_image_sites(dev);
+-   }
++   hk_image_note_linear(dev, image, pCreateInfo);
+ 
+    *pImage = hk_image_to_handle(image);
+ 
+@@ -2757,6 +2817,18 @@
+             swapchain_info->swapchain, swapchain_info->imageIndex));
+       }
+ #endif
++      uint64_t offset_B = pBindInfos[i].memoryOffset;
++#ifdef VK_USE_PLATFORM_ANDROID_KHR
++      if (!mem) {
++         VkDeviceMemory mem_handle;
++         VkResult result =
++            hk_android_get_wsi_memory(dev, &pBindInfos[i], &mem_handle);
++         if (result != VK_SUCCESS)
++            return result;
++         mem = hk_device_memory_from_handle(mem_handle);
++         offset_B = 0;
++      }
++#endif
+ 
+       assert(mem);
+       if (mem->alias_fd) {
+@@ -2769,7 +2841,6 @@
+          if (image->vk.create_flags & promote_flags)
+             hk_device_memory_promote_alias_fd(dev, mem);
+       }
+-      const uint64_t offset_B = pBindInfos[i].memoryOffset;
+       if (image->disjoint) {
+          const VkBindImagePlaneMemoryInfo *plane_info = vk_find_struct_const(
+             pBindInfos[i].pNext, BIND_IMAGE_PLANE_MEMORY_INFO);
+diff --git a/src/aurora/vulkan/hk_nir_lower_gs.c b/src/aurora/vulkan/hk_nir_lower_gs.c
+--- a/src/aurora/vulkan/hk_nir_lower_gs.c
++++ b/src/aurora/vulkan/hk_nir_lower_gs.c
+@@ -4,15 +4,18 @@
+ #include "hk_nir_lower_gs.h"
+ #include "hk_nir_ray_tracing.h"
+ #include "aurora/compiler/agx_nir_gen1_ray_query.h"
++#include "compiler/nir/nir_builder.h"
++#include "poly/geometry.h"
+ #include "poly/nir/poly_nir.h"
+ 
+ bool
+-hk_nir_lower_gs(nir_shader *gs, nir_shader **count, nir_shader **rast,
+-                nir_shader **pre_gs, struct poly_gs_info *info,
+-                const struct agx_gen1_ray_query_layout *rq_layout,
+-                enum hk_gs_ray_query_mode sw_ray_queries,
+-                enum poly_gs_side_effects side_effects,
+-                poly_nir_remove_dead_fn remove_dead, bool per_vertex)
++hk_nir_lower_gs_ex(nir_shader *gs, nir_shader **count, nir_shader **rast,
++                   nir_shader **rast_sw, nir_shader **pre_gs,
++                   struct poly_gs_info *info,
++                   const struct agx_gen1_ray_query_layout *rq_layout,
++                   enum hk_gs_ray_query_mode sw_ray_queries,
++                   enum poly_gs_side_effects side_effects,
++                   poly_nir_remove_dead_fn remove_dead, bool per_vertex)
+ {
+    /* rq_layout is supplied only by the G17P native ray-query profile. */
+    assert(!(rq_layout && sw_ray_queries != HK_GS_RAY_QUERY_NONE));
+@@ -21,6 +24,12 @@
+       rq_layout != NULL || sw_ray_queries != HK_GS_RAY_QUERY_NONE,
+       side_effects, remove_dead, per_vertex);
+ 
++   if (rast_sw && *rast) {
++      *rast_sw = nir_shader_clone(NULL, *rast);
++      if (!*rast_sw)
++         return false;
++   }
++
+    /* Software traversals (AGX2/generic and M5) work in every stage, so each
+     * variant lowers its own queries. Poly has stripped the API stores and
+     * atomics a variant must not repeat, and with them every query only those
+@@ -31,7 +40,8 @@
+     * acceleration_structure_khr.*.geom: 30 cases).
+     */
+    if (sw_ray_queries != HK_GS_RAY_QUERY_NONE) {
+-      nir_shader *variants[] = {gs, *count, *rast, *pre_gs};
++      nir_shader *variants[] = {gs, *count, *rast, rast_sw ? *rast_sw : NULL,
++                                *pre_gs};
+       for (unsigned i = 0; i < ARRAY_SIZE(variants); ++i) {
+          nir_shader *nir = variants[i];
+          if (!nir)
+@@ -67,7 +77,9 @@
+     * replay, including a two-component context load where graphics needs four.
+     * It also lets Poly strip query-internal global stores as GS side effects.
+     */
+-   nir_shader *variants[] = {gs, *count, *rast};
++   struct agx_gen1_ray_query_layout cdm_layout = *rq_layout;
++   cdm_layout.graphics_stage = false;
++   nir_shader *variants[] = {gs, *count, *rast, rast_sw ? *rast_sw : NULL};
+    for (unsigned i = 0; i < ARRAY_SIZE(variants); ++i) {
+       nir_shader *nir = variants[i];
+       if (!nir)
+@@ -81,9 +93,182 @@
+          continue;
+ 
+       nir_opt_ray_query_ranges(nir);
+-      if (!agx_nir_lower_gen1_ray_query(nir, rq_layout))
++      const struct agx_gen1_ray_query_layout *use_layout =
++         (i == 3) ? &cdm_layout : rq_layout;
++      if (!agx_nir_lower_gen1_ray_query(nir, use_layout))
+          return false;
+    }
+ 
+    return true;
+ }
++
++bool
++hk_nir_lower_gs(nir_shader *gs, nir_shader **count, nir_shader **rast,
++                nir_shader **pre_gs, struct poly_gs_info *info,
++                const struct agx_gen1_ray_query_layout *rq_layout,
++                enum hk_gs_ray_query_mode sw_ray_queries,
++                enum poly_gs_side_effects side_effects,
++                poly_nir_remove_dead_fn remove_dead, bool per_vertex)
++{
++   return hk_nir_lower_gs_ex(gs, count, rast, NULL, pre_gs, info, rq_layout,
++                             sw_ray_queries, side_effects, remove_dead,
++                             per_vertex);
++}
++
++struct hk_gs_rast_sw_state {
++   uint32_t vp_root_offset_B;
++   uint64_t outputs_written;
++};
++
++static nir_def *
++hk_load_conservative_vp(nir_builder *b, uint32_t vp_root_offset_B)
++{
++   nir_def *addr = nir_iadd_imm(b, nir_load_root_agx(b), vp_root_offset_B);
++   return nir_load_global_constant(b, 1, 64, addr, .align_mul = 8,
++                                   .access = ACCESS_CAN_SPECULATE);
++}
++
++static nir_def *
++hk_load_index_from_vp(nir_builder *b, nir_def *vp, nir_def *id)
++{
++   nir_def *index_size = nir_load_global_constant(
++      b, 1, 32,
++      nir_iadd_imm(b, vp, offsetof(struct poly_vertex_params, index_size_B)),
++      .align_mul = 4);
++   nir_def *pulled;
++   nir_push_if(b, nir_ine_imm(b, index_size, 0));
++   {
++      nir_def *ib = nir_load_global_constant(
++         b, 1, 64,
++         nir_iadd_imm(b, vp, offsetof(struct poly_vertex_params, index_buffer)),
++         .align_mul = 8);
++      nir_def *range_el = nir_load_global_constant(
++         b, 1, 32,
++         nir_iadd_imm(
++            b, vp, offsetof(struct poly_vertex_params, index_buffer_range_el)),
++         .align_mul = 4);
++      nir_def *oob = nir_uge(b, id, range_el);
++      nir_def *safe_id = nir_bcsel(b, oob, nir_imm_int(b, 0), id);
++      nir_def *el4, *el12;
++      nir_push_if(b, nir_ieq_imm(b, index_size, 4));
++      {
++         nir_def *a4 =
++            nir_iadd(b, ib, nir_ishl_imm(b, nir_u2u64(b, safe_id), 2));
++         el4 = nir_load_global_constant(b, 1, 32, a4, .align_mul = 4);
++      }
++      nir_push_else(b, NULL);
++      {
++         nir_def *el2, *el1;
++         nir_push_if(b, nir_ieq_imm(b, index_size, 2));
++         {
++            nir_def *a2 =
++               nir_iadd(b, ib, nir_ishl_imm(b, nir_u2u64(b, safe_id), 1));
++            el2 = nir_u2u32(
++               b, nir_load_global_constant(b, 1, 16, a2, .align_mul = 2));
++         }
++         nir_push_else(b, NULL);
++         {
++            nir_def *a1 = nir_iadd(b, ib, nir_u2u64(b, safe_id));
++            el1 = nir_u2u32(
++               b, nir_load_global_constant(b, 1, 8, a1, .align_mul = 1));
++         }
++         nir_pop_if(b, NULL);
++         el12 = nir_if_phi(b, el2, el1);
++      }
++      nir_pop_if(b, NULL);
++      nir_def *el = nir_if_phi(b, el4, el12);
++      pulled = nir_bcsel(b, oob, nir_imm_int(b, 0), el);
++   }
++   nir_pop_if(b, NULL);
++   return nir_if_phi(b, pulled, id);
++}
++
++static bool
++lower_gs_rast_sw_instr(nir_builder *b, nir_intrinsic_instr *intr, void *data)
++{
++   const struct hk_gs_rast_sw_state *st = data;
++   b->cursor = nir_before_instr(&intr->instr);
++
++   switch (intr->intrinsic) {
++   case nir_intrinsic_load_vertex_id:
++   case nir_intrinsic_load_raw_vertex_id:
++   case nir_intrinsic_load_vertex_id_zero_base: {
++      nir_def *vp = hk_load_conservative_vp(b, st->vp_root_offset_B);
++      nir_def *id = nir_channel(b, nir_load_global_invocation_id(b, 32), 0);
++      nir_def_replace(&intr->def, hk_load_index_from_vp(b, vp, id));
++      return true;
++   }
++
++   case nir_intrinsic_load_instance_id: {
++      nir_def *inst = nir_channel(b, nir_load_global_invocation_id(b, 32), 1);
++      nir_def_replace(&intr->def, inst);
++      return true;
++   }
++
++   case nir_intrinsic_store_output: {
++      nir_io_semantics sem = nir_intrinsic_io_semantics(intr);
++      nir_def *vp = hk_load_conservative_vp(b, st->vp_root_offset_B);
++      nir_def *out_buf = nir_load_global_constant(
++         b, 1, 64,
++         nir_iadd_imm(b, vp,
++                      offsetof(struct poly_vertex_params, output_buffer)),
++         .align_mul = 8);
++      nir_def *nr_verts = nir_load_global_constant(
++         b, 1, 32,
++         nir_iadd_imm(b, vp,
++                      offsetof(struct poly_vertex_params, verts_per_instance)),
++         .align_mul = 4);
++      nir_def *gid = nir_load_global_invocation_id(b, 32);
++      nir_def *linear_id = nir_iadd(
++         b, nir_imul(b, nir_channel(b, gid, 1), nr_verts),
++         nir_channel(b, gid, 0));
++
++      const unsigned stride_slots = util_bitcount64(st->outputs_written);
++      nir_def *slot_offs;
++      if (nir_src_is_const(intr->src[1])) {
++         unsigned loc = sem.location + nir_src_as_uint(intr->src[1]);
++         slot_offs = nir_imm_int(
++            b, util_bitcount64(st->outputs_written & BITFIELD64_MASK(loc)));
++      } else {
++         nir_def *loc = nir_iadd_imm(b, intr->src[1].ssa, sem.location);
++         nir_def *below =
++            nir_iadd_imm(b, nir_ishl(b, nir_imm_int64(b, 1), loc), -1);
++         nir_def *masked = nir_iand_imm(b, below, st->outputs_written);
++         slot_offs = nir_iadd(
++            b, nir_bit_count(b, nir_unpack_64_2x32_split_x(b, masked)),
++            nir_bit_count(b, nir_unpack_64_2x32_split_y(b, masked)));
++      }
++      nir_def *el =
++         nir_iadd(b, nir_imul_imm(b, linear_id, stride_slots), slot_offs);
++      nir_def *byte_offs = nir_iadd_imm(
++         b, nir_ishl_imm(b, nir_u2u64(b, el), 4),
++         nir_intrinsic_component(intr) * 4);
++      nir_def *addr = nir_iadd(b, out_buf, byte_offs);
++
++      assert(nir_src_bit_size(intr->src[0]) <= 32);
++      nir_store_global(b, nir_u2u32(b, intr->src[0].ssa), addr,
++                       .write_mask = nir_intrinsic_write_mask(intr),
++                       .align_mul = 4);
++      nir_instr_remove(&intr->instr);
++      return true;
++   }
++
++   default:
++      return false;
++   }
++}
++
++bool
++hk_nir_lower_gs_rast_sw(nir_shader *rast_sw, uint32_t vp_root_offset_B)
++{
++   struct hk_gs_rast_sw_state st = {
++      .vp_root_offset_B = vp_root_offset_B,
++      .outputs_written = rast_sw->info.outputs_written,
++   };
++   bool progress = nir_shader_intrinsics_pass(
++      rast_sw, lower_gs_rast_sw_instr, nir_metadata_none, &st);
++   rast_sw->info.stage = MESA_SHADER_COMPUTE;
++   memset(&rast_sw->info.cs, 0, sizeof(rast_sw->info.cs));
++   rast_sw->xfb_info = NULL;
++   return progress;
++}
+diff --git a/src/aurora/vulkan/hk_nir_lower_gs.h b/src/aurora/vulkan/hk_nir_lower_gs.h
+--- a/src/aurora/vulkan/hk_nir_lower_gs.h
++++ b/src/aurora/vulkan/hk_nir_lower_gs.h
+@@ -50,4 +50,14 @@
+                      enum poly_gs_side_effects side_effects,
+                      poly_nir_remove_dead_fn remove_dead, bool per_vertex);
+ 
++bool hk_nir_lower_gs_ex(nir_shader *gs, nir_shader **count, nir_shader **rast,
++                        nir_shader **rast_sw, nir_shader **pre_gs,
++                        struct poly_gs_info *info,
++                        const struct agx_gen1_ray_query_layout *rq_layout,
++                        enum hk_gs_ray_query_mode sw_ray_queries,
++                        enum poly_gs_side_effects side_effects,
++                        poly_nir_remove_dead_fn remove_dead, bool per_vertex);
++
++bool hk_nir_lower_gs_rast_sw(nir_shader *rast_sw, uint32_t vp_root_offset_B);
++
+ #endif
+diff --git a/src/aurora/vulkan/hk_physical_device.c b/src/aurora/vulkan/hk_physical_device.c
+--- a/src/aurora/vulkan/hk_physical_device.c
++++ b/src/aurora/vulkan/hk_physical_device.c
+@@ -50,6 +50,7 @@
+ #include "vulkan/vulkan_core.h"
+ #include "vulkan/wsi/wsi_common.h"
+ #include "vk_drm_syncobj.h"
++#include "vk_android.h"
+ #include "vk_physical_device.h"
+ #include "vk_shader_module.h"
+ 
+@@ -353,6 +354,11 @@
+       .KHR_workgroup_memory_explicit_layout = true,
+       .KHR_zero_initialize_workgroup_memory = true,
+       .EXT_4444_formats = true,
++#ifdef VK_USE_PLATFORM_ANDROID_KHR
++      .ANDROID_external_memory_android_hardware_buffer =
++         vk_android_get_ugralloc() != NULL,
++      .ANDROID_native_buffer = vk_android_get_ugralloc() != NULL,
++#endif
+       .EXT_attachment_feedback_loop_layout = true,
+       /* Requires EXT_attachment_feedback_loop_layout plus the depth/stencil
+        * shader twin (hk_fbl_twin()) and draw-time selection (hk_select_fbl_fs()). */
+@@ -364,6 +370,7 @@
+       .EXT_calibrated_timestamps = true,
+       .EXT_conditional_rendering = agx_chip_has_conditional_rendering(dev->chip),
+       .EXT_color_write_enable = true,
++      .EXT_conservative_rasterization = true,
+       .EXT_custom_border_color = true,
+       .EXT_debug_marker = true,
+       .EXT_depth_bias_control = true,
+@@ -965,7 +972,7 @@
+       .extendedDynamicState3ColorBlendEquation = true,
+       .extendedDynamicState3ColorWriteMask = true,
+       .extendedDynamicState3RasterizationStream = true,
+-      .extendedDynamicState3ConservativeRasterizationMode = false,
++      .extendedDynamicState3ConservativeRasterizationMode = true,
+       .extendedDynamicState3ExtraPrimitiveOverestimationSize = false,
+       .extendedDynamicState3DepthClipEnable = true,
+       .extendedDynamicState3SampleLocationsEnable = true,
+@@ -1965,6 +1972,17 @@
+       /* VK_EXT_legacy_vertex_attributes: an unaligned attribute is fetched a
+        * byte at a time (agx_nir_lower_vbo()). */
+       .nativeUnalignedPerformance = false,
++
++      /* VK_EXT_conservative_rasterization */
++      .primitiveOverestimationSize = 0.5f,
++      .maxExtraPrimitiveOverestimationSize = 0.0f,
++      .extraPrimitiveOverestimationSizeGranularity = 0.0f,
++      .primitiveUnderestimation = false,
++      .conservativePointAndLineRasterization = false,
++      .degenerateTrianglesRasterized = false,
++      .degenerateLinesRasterized = false,
++      .fullyCoveredFragmentShaderInputVariable = false,
++      .conservativeRasterizationPostDepthCoverage = false,
+ 
+       /* VK_KHR_line_rasterization */
+       .lineSubPixelPrecisionBits = 8,
+diff --git a/src/aurora/vulkan/hk_shader.c b/src/aurora/vulkan/hk_shader.c
+--- a/src/aurora/vulkan/hk_shader.c
++++ b/src/aurora/vulkan/hk_shader.c
+@@ -1165,6 +1165,7 @@
+     * eagerly, and a lazily stippled one's twin saves its own software
+     * source from its own NIR. */
+    uint8_t line_stipple_mode;
++   uint8_t conservative_rast_mode;
+ 
+    /* Built by hk_border_twin() / hk_min_lod_twin() and owned by this source;
+     * published with __ATOMIC_RELEASE once complete. Superseded twins (when
+@@ -1361,6 +1362,42 @@
+  *   1 = dynamic / shader-object / GPL without RS/IA (compile SW VS lazily)
+  *   2 = statically enabled stippled Bresenham lines (compile SW VS eagerly)
+  */
++/* Mirror of hk_line_stipple_mode() for VK_EXT_conservative_rasterization:
++ *   0 = cannot use conservative overestimate (statically disabled or non-triangle)
++ *   1 = dynamic / shader-object / GPL without RS/IA (compile SW VS lazily)
++ *   2 = statically enabled overestimate on triangles (compile SW VS eagerly)
++ */
++static uint8_t
++hk_conservative_rast_mode(bool enabled,
++                          const struct vk_graphics_pipeline_state *state,
++                          mesa_shader_stage stage)
++{
++   if (!enabled)
++      return 0;
++   if (state == NULL)
++      return 1;
++   if (state->rs != NULL &&
++       !BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_RS_CONSERVATIVE_MODE) &&
++       state->rs->conservative_mode !=
++          VK_CONSERVATIVE_RASTERIZATION_MODE_OVERESTIMATE_EXT)
++      return 0;
++   if (state->rs != NULL &&
++       !BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_RS_POLYGON_MODE) &&
++       state->rs->polygon_mode != VK_POLYGON_MODE_FILL)
++      return 0;
++   if (stage == MESA_SHADER_VERTEX && state->ia != NULL &&
++       !BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_IA_PRIMITIVE_TOPOLOGY) &&
++       u_reduced_prim(vk_topology_to_mesa(state->ia->primitive_topology)) !=
++          MESA_PRIM_TRIANGLES)
++      return 0;
++   if (state->rs != NULL &&
++       !BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_RS_CONSERVATIVE_MODE) &&
++       state->rs->conservative_mode ==
++          VK_CONSERVATIVE_RASTERIZATION_MODE_OVERESTIMATE_EXT)
++      return 2;
++   return 1;
++}
++
+ static uint8_t
+ hk_line_stipple_mode(bool enabled,
+                      const struct vk_graphics_pipeline_state *state,
+@@ -1435,6 +1472,8 @@
+           state->ia->primitive_topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+ }
+ 
++#include "hw_rate.h"
++
+ static void
+ hk_hash_graphics_state_with_hints(struct vk_physical_device *device,
+                                   const struct vk_graphics_pipeline_state *state,
+@@ -1455,6 +1494,11 @@
+    }
+ 
+    if (state && (stages & VK_SHADER_STAGE_FRAGMENT_BIT)) {
++      const unsigned rate = hw_coarse_rate(state);
++      if (rate) {
++         const uint32_t tag = 0x48570100u | rate;
++         _mesa_blake3_update(&blake3_ctx, &tag, sizeof(tag));
++      }
+       struct hk_fs_key key;
+       hk_populate_fs_key(&key, state,
+                          container_of(device, struct hk_physical_device, vk)
+@@ -1529,6 +1573,7 @@
+ 
+    if (stages & (VK_SHADER_STAGE_VERTEX_BIT |
+                  VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT |
++                 VK_SHADER_STAGE_GEOMETRY_BIT |
+                  VK_SHADER_STAGE_MESH_BIT_EXT)) {
+       const bool stipple_enabled =
+          features && features->stippledBresenhamLines;
+@@ -1544,6 +1589,19 @@
+             : 0,
+       };
+       _mesa_blake3_update(&blake3_ctx, stipple_modes, sizeof(stipple_modes));
++      const uint8_t conservative_modes[3] = {
++         (stages & VK_SHADER_STAGE_VERTEX_BIT)
++            ? hk_conservative_rast_mode(true, state, MESA_SHADER_VERTEX)
++            : 0,
++         (stages & VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT)
++            ? hk_conservative_rast_mode(true, state, MESA_SHADER_TESS_EVAL)
++            : 0,
++         (stages & VK_SHADER_STAGE_GEOMETRY_BIT)
++            ? hk_conservative_rast_mode(true, state, MESA_SHADER_GEOMETRY)
++            : 0,
++      };
++      _mesa_blake3_update(&blake3_ctx, conservative_modes,
++                          sizeof(conservative_modes));
+    }
+ 
+    /* border_emulation and min_lod_emulation are checked in
+@@ -12085,6 +12143,71 @@
+    return true;
+ }
+ 
++/* Rewrites the texture operations that HAL300 does not encode as ones it does:
++ *
++ *  - The offset of a multisample fetch is added to its coordinates.
++ *  - A multisample fetch has no residency result. It reads as resident.
++ *  - A depth comparison has no residency result. An ordinary sample with the
++ *    same operands touches the same texels and returns it.
++ */
++static bool
++hk_lower_native_tex_forms(nir_builder *b, nir_tex_instr *tex, UNUSED void *data)
++{
++   bool progress = false;
++
++   b->cursor = nir_before_instr(&tex->instr);
++   if (tex->op == nir_texop_txf_ms) {
++      nir_def *offset = nir_steal_tex_src(tex, nir_tex_src_offset);
++      if (offset) {
++         const int idx = nir_tex_instr_src_index(tex, nir_tex_src_coord);
++         nir_def *coord = tex->src[idx].src.ssa;
++         nir_def *moved =
++            nir_iadd(b, nir_trim_vector(b, coord, 2),
++                     nir_i2iN(b, nir_trim_vector(b, offset, 2),
++                              coord->bit_size));
++         if (tex->is_array)
++            moved = nir_vec3(b, nir_channel(b, moved, 0),
++                             nir_channel(b, moved, 1),
++                             nir_channel(b, coord, 2));
++         nir_src_rewrite(&tex->src[idx].src, moved);
++         progress = true;
++      }
++   }
++
++   const bool multisample = tex->op == nir_texop_txf_ms;
++   if (!tex->is_sparse || (!multisample && !tex->is_shadow))
++      return progress;
++
++   nir_def *code;
++   if (multisample) {
++      code = nir_imm_int(b, 0);
++   } else {
++      nir_tex_instr *probe =
++         nir_instr_as_tex(nir_instr_clone(b->shader, &tex->instr));
++      probe->def.num_components = 5;
++      nir_builder_instr_insert(b, &probe->instr);
++      nir_tex_instr_remove_src(
++         probe, nir_tex_instr_src_index(probe, nir_tex_src_comparator));
++      probe->is_shadow = false;
++      probe->is_new_style_shadow = false;
++      probe->component = 0;
++      code = nir_channel(b, &probe->def, 4);
++   }
++
++   const unsigned dense = tex->def.num_components - 1;
++   tex->is_sparse = false;
++   tex->def.num_components = dense;
++
++   b->cursor = nir_after_instr(&tex->instr);
++   nir_def *comps[NIR_MAX_VEC_COMPONENTS];
++   for (unsigned i = 0; i < dense; ++i)
++      comps[i] = nir_channel(b, &tex->def, i);
++   comps[dense] = nir_u2uN(b, code, tex->def.bit_size);
++   nir_def *both = nir_vec(b, comps, dense + 1);
++   nir_def_rewrite_uses_after(&tex->def, both);
++   return true;
++}
++
+ /* Native texel fetches are memory-safe but can alias another texel within
+  * the allocation. Enforce the Vulkan view bounds before narrowing coordinates
+  * or LODs for the hardware, and return zero for invalid fetches. */
+@@ -13737,6 +13860,12 @@
+       NIR_PASS(_, nir, nir_shader_intrinsics_pass,
+                hk_mark_robust_images_in_bounds, nir_metadata_all, NULL);
+    }
++   /* Descriptor lowering is all-or-nothing per shader, so one texture form
++    * without a native encoding would refuse every form beside it. */
++   if (agx_chip_isa_encoding(dev->dev.chip) == AGX_ISA_ENCODING_AGX3C)
++      NIR_PASS(_, nir, nir_shader_tex_pass, hk_lower_native_tex_forms,
++               nir_metadata_control_flow, NULL);
++
+    if (native_robust_images) {
+       const nir_lower_tex_options offsets = {.lower_txf_offset = true};
+       NIR_PASS(_, nir, nir_lower_tex, &offsets);
+@@ -20135,7 +20264,8 @@
+ hk_compile_source_create(void *nir, size_t nir_size, const union hk_key *key,
+                          bool has_key, const struct vk_shader_compile_info *info,
+                          enum hk_feature_key features, uint8_t static_set_mask,
+-                         uint8_t line_stipple_mode)
++                         uint8_t line_stipple_mode,
++                         uint8_t conservative_rast_mode)
+ {
+    struct hk_border_source *src = calloc(1, sizeof(*src));
+    if (!src)
+@@ -20153,6 +20283,7 @@
+    src->set_layout_count = info->set_layout_count;
+    src->static_set_mask = static_set_mask;
+    src->line_stipple_mode = line_stipple_mode;
++   src->conservative_rast_mode = conservative_rast_mode;
+    return src;
+ }
+ 
+@@ -20945,13 +21076,31 @@
+       info->stage == MESA_SHADER_VERTEX ||
+       (info->stage == MESA_SHADER_TESS_EVAL &&
+        nir->info.tess._primitive_mode == TESS_PRIMITIVE_ISOLINES);
++   const bool conservative_stage =
++      info->stage == MESA_SHADER_VERTEX ||
++      info->stage == MESA_SHADER_TESS_EVAL ||
++      info->stage == MESA_SHADER_GEOMETRY;
++   const uint8_t conservative_mode =
++      !conservative_stage ? 0
++      : twin_of           ? twin_of->conservative_rast_mode
++                          : hk_conservative_rast_mode(
++                               dev->vk.enabled_extensions
++                                  .EXT_conservative_rasterization ||
++                                  state == NULL,
++                               state, info->stage);
++   const bool conservative_stage_ok =
++      info->stage == MESA_SHADER_VERTEX ||
++      (info->stage == MESA_SHADER_TESS_EVAL &&
++       nir->info.tess._primitive_mode != TESS_PRIMITIVE_ISOLINES &&
++       !nir->info.tess.point_mode);
+    const bool eager_sw_vs =
+       (info->next_stage_mask & (VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT |
+                                 VK_SHADER_STAGE_GEOMETRY_BIT)) ||
+       nir->xfb_info != NULL || per_vertex ||
+       (info->stage == MESA_SHADER_TESS_EVAL && nir->info.ray_queries > 0 &&
+        hk_tes_ray_queries_in_compute(dev)) ||
+-      (stipple_stage_ok && stipple_mode == 2);
++      (stipple_stage_ok && stipple_mode == 2) ||
++      (conservative_stage_ok && conservative_mode == 2);
+    /* Likewise a vertex stage compiled without its fragment shader, on a
+     * device that may create one reading PerVertexKHR inputs: such a draw
+     * rasterizes through a passthrough geometry shader
+@@ -20966,7 +21115,9 @@
+       hk_may_meet_per_vertex(dev, vk_features);
+    void *sw_vs_nir = NULL;
+    size_t sw_vs_nir_size = 0;
+-   if (((stipple_stage_ok && stipple_mode == 1) || per_vertex_lazy) &&
++   if (((stipple_stage_ok && stipple_mode == 1) ||
++        (conservative_stage_ok && conservative_mode == 1) ||
++        per_vertex_lazy) &&
+        !eager_sw_vs) {
+       if (!hk_serialize_nested_nir(nir, &sw_vs_nir, &sw_vs_nir_size)) {
+          free(border_nir);
+@@ -21091,28 +21242,28 @@
+    if (need_border_source) {
+       obj->border_source = hk_compile_source_create(
+          border_nir, border_nir_size, &key_tmp, has_key, info, features,
+-         twin_static_set_mask, stipple_mode);
++         twin_static_set_mask, stipple_mode, conservative_mode);
+       if (!obj->border_source)
+          free(border_nir);
+    }
+    if (minmax_nir) {
+       obj->minmax_source = hk_compile_source_create(
+          minmax_nir, minmax_nir_size, &key_tmp, has_key, info, features,
+-         twin_static_set_mask, stipple_mode);
++         twin_static_set_mask, stipple_mode, conservative_mode);
+       if (!obj->minmax_source)
+          free(minmax_nir);
+    }
+    if (min_lod_nir) {
+       obj->min_lod_source = hk_compile_source_create(
+          min_lod_nir, min_lod_nir_size, &key_tmp, has_key, info, features,
+-         twin_static_set_mask, stipple_mode);
++         twin_static_set_mask, stipple_mode, conservative_mode);
+       if (!obj->min_lod_source)
+          free(min_lod_nir);
+    }
+    if (lod_bias_nir) {
+       obj->lod_bias_source = hk_compile_source_create(
+          lod_bias_nir, lod_bias_nir_size, &key_tmp, has_key, info, features,
+-         twin_static_set_mask, stipple_mode);
++         twin_static_set_mask, stipple_mode, conservative_mode);
+       if (!obj->lod_bias_source)
+          free(lod_bias_nir);
+    }
+@@ -21135,14 +21286,14 @@
+    if (sparse_bda_nir) {
+       obj->sparse_bda_source = hk_compile_source_create(
+          sparse_bda_nir, sparse_bda_nir_size, &key_tmp, has_key, info, features,
+-         static_set_mask, stipple_mode);
++         static_set_mask, stipple_mode, conservative_mode);
+       if (!obj->sparse_bda_source)
+          free(sparse_bda_nir);
+    }
+    if (mesh_nir) {
+       obj->mesh_source = hk_compile_source_create(
+          mesh_nir, mesh_nir_size, &key_tmp, has_key, info, features,
+-         static_set_mask, stipple_mode);
++         static_set_mask, stipple_mode, conservative_mode);
+       if (!obj->mesh_source)
+          free(mesh_nir);
+    }
+@@ -21151,7 +21302,7 @@
+       fbl_key.fs.zs_self_dep = true;
+       obj->fbl_source = hk_compile_source_create(
+          fbl_nir, fbl_nir_size, &fbl_key, has_key, info, features,
+-         static_set_mask, stipple_mode);
++         static_set_mask, stipple_mode, conservative_mode);
+       if (!obj->fbl_source)
+          free(fbl_nir);
+    }
+@@ -21160,7 +21311,7 @@
+       sw_info.next_stage_mask |= VK_SHADER_STAGE_GEOMETRY_BIT;
+       obj->sw_vs_source = hk_compile_source_create(
+          sw_vs_nir, sw_vs_nir_size, &key_tmp, has_key, &sw_info, features,
+-         static_set_mask, stipple_mode);
++         static_set_mask, stipple_mode, conservative_mode);
+       if (!obj->sw_vs_source)
+          free(sw_vs_nir);
+    }
+@@ -21676,7 +21827,10 @@
+       struct hk_shader *main_variant = hk_main_gs_variant(obj);
+       struct hk_shader *count_variant = hk_count_gs_variant(obj);
+ 
+-      nir_shader *count = NULL, *rast = NULL, *pre_gs = NULL;
++      nir_shader *count = NULL, *rast = NULL, *rast_sw = NULL, *pre_gs = NULL;
++      const bool need_rast_sw =
++         !nir->info.internal && conservative_mode != 0 &&
++         u_reduced_prim(nir->info.gs.output_primitive) == MESA_PRIM_TRIANGLES;
+ 
+       struct agx_gen1_ray_query_layout rq_layout =
+          hk_gen1_ray_query_layout(dev, nir, 0);
+@@ -21690,13 +21844,15 @@
+          (!hk_native_rq_profile(dev) && nir->info.ray_queries > 0)
+             ? (dev->m5_native_as ? HK_GS_RAY_QUERY_M5_SW : HK_GS_RAY_QUERY_SW)
+             : HK_GS_RAY_QUERY_NONE;
+-      if (!hk_nir_lower_gs(nir, &count, &rast, &pre_gs,
+-                           &count_variant->info.gs,
+-                           hk_native_rq_profile(dev) ? &rq_layout : NULL,
+-                           sw_gs_queries, side_effects, NULL, per_vertex)) {
++      if (!hk_nir_lower_gs_ex(nir, &count, &rast,
++                              need_rast_sw ? &rast_sw : NULL, &pre_gs,
++                              &count_variant->info.gs,
++                              hk_native_rq_profile(dev) ? &rq_layout : NULL,
++                              sw_gs_queries, side_effects, NULL, per_vertex)) {
+          ralloc_free(nir);
+          ralloc_free(count);
+          ralloc_free(rast);
++         ralloc_free(rast_sw);
+          ralloc_free(pre_gs);
+          hk_api_shader_destroy(&dev->vk, &obj->vk, pAllocator);
+          return vk_errorf(dev, VK_ERROR_UNKNOWN,
+@@ -21706,7 +21862,7 @@
+       /* Lower deferred global 64-bit float atomics per GS variant now that
+        * poly_nir_lower_gs() has split main/count/rast and stripped dead side
+        * effects, then run softfloat64 before preprocessing each variant. */
+-      nir_shader *gs_nirs[4] = {nir, count, rast, pre_gs};
++      nir_shader *gs_nirs[5] = {nir, count, rast, rast_sw, pre_gs};
+       bool lowered_main_f64 = false;
+       for (unsigned i = 0; i < ARRAY_SIZE(gs_nirs); ++i) {
+          if (!gs_nirs[i])
+@@ -21726,6 +21882,17 @@
+       agx_preprocess_nir_for_encoding(count, gs_encoding);
+       agx_preprocess_nir_for_encoding(rast, gs_encoding);
+       agx_preprocess_nir_for_encoding(pre_gs, gs_encoding);
++      if (rast_sw) {
++         struct hk_shader *rast_sw_shader = hk_rast_sw_gs_variant(obj);
++         rast_sw_shader->info.clip_distance_array_size =
++            rast_sw->info.clip_distance_array_size;
++         rast_sw_shader->info.cull_distance_array_size =
++            rast_sw->info.cull_distance_array_size;
++         rast_sw_shader->info.gs = count_variant->info.gs;
++         NIR_PASS(_, rast_sw, hk_nir_lower_gs_rast_sw,
++                  hk_root_descriptor_offset(draw.conservative_vp));
++         agx_preprocess_nir_for_encoding(rast_sw, gs_encoding);
++      }
+       /* A query or deferred float64 atomic the main kernel still needs left
+        * unlowered temps/ALU there after the frontend preprocessing; give it
+        * the same pass as the variants cloned from it. */
+@@ -21756,11 +21923,13 @@
+       struct {
+          nir_shader *in;
+          struct hk_shader *out;
++         bool hw;
+       } variants[] = {
+-         {nir, hk_main_gs_variant(obj)},
+-         {pre_gs, hk_pre_gs_variant(obj)},
+-         {count, count_variant},
+-         {rast, &obj->variants[HK_GS_VARIANT_RAST]},
++         {nir, hk_main_gs_variant(obj), true},
++         {pre_gs, hk_pre_gs_variant(obj), true},
++         {count, count_variant, true},
++         {rast, &obj->variants[HK_GS_VARIANT_RAST], true},
++         {rast_sw, hk_rast_sw_gs_variant(obj), false},
+       };
+ 
+       for (unsigned v = 0; v < ARRAY_SIZE(variants); ++v) {
+@@ -21771,8 +21940,8 @@
+             result =
+                hk_compile_nir(dev, pAllocator, variant_nir, info->flags,
+                               info->robustness, NULL, features, variants[v].out,
+-                              sw_stage, true, NULL, info->set_layout_count,
+-                              static_set_mask);
++                              sw_stage, variants[v].hw, NULL,
++                              info->set_layout_count, static_set_mask);
+ 
+             if (result != VK_SUCCESS) {
+                hk_api_shader_destroy(&dev->vk, &obj->vk, pAllocator);
+@@ -21855,7 +22024,8 @@
+       bool sw_variant =
+          (next_stage & (VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT |
+                         VK_SHADER_STAGE_GEOMETRY_BIT)) ||
+-         (stipple_stage_ok && stipple_mode == 2);
++         (stipple_stage_ok && stipple_mode == 2) ||
++         (conservative_stage_ok && conservative_mode == 2);
+       /* Keep the original NIR until the hardware compile tells us whether
+        * to run this stage on the compute engine. */
+       const bool may_need_compute = hk_queue_lacks_vertex_scratch(&dev->dev);
+@@ -22504,6 +22674,8 @@
+                        sizeof(src->static_set_mask));
+    _mesa_blake3_update(ctx, &src->line_stipple_mode,
+                        sizeof(src->line_stipple_mode));
++   _mesa_blake3_update(ctx, &src->conservative_rast_mode,
++                       sizeof(src->conservative_rast_mode));
+    const uint32_t nir_size = (uint32_t)src->nir_size;
+    _mesa_blake3_update(ctx, &nir_size, sizeof(nir_size));
+    if (src->nir_size)
+@@ -23966,6 +24138,15 @@
+          vs_reads_external_memory[i] = hk_shader_reads_external_memory(nir);
+          vs_reads_ubo[i] = hk_shader_reads_ubo(nir);
+       }
++      if (dev->hw_vrs && nir->info.stage == MESA_SHADER_FRAGMENT &&
++          hw_coarse_rate(state) && !hw_coarse_lower(nir, hw_coarse_rate(state))) {
++         for (uint32_t j = 0; j < shader_count; j++) {
++            ralloc_free(lr_nirs[j]);
++            ralloc_free(infos[j].nir);
++         }
++         memset(shaders_out, 0, shader_count * sizeof(*shaders_out));
++         return vk_errorf(dev, VK_ERROR_FEATURE_NOT_PRESENT, "unsupported coarse shader");
++      }
+       if (!hk_mesh_task_grid(dev, nir, info->flags)) {
+          for (uint32_t j = 0; j < shader_count; j++) {
+             ralloc_free(lr_nirs[j]);
+@@ -25057,8 +25238,9 @@
+    src->set_layout_count = blob_read_uint32(blob);
+    src->static_set_mask = blob_read_uint8(blob);
+    src->line_stipple_mode = blob_read_uint8(blob);
++   src->conservative_rast_mode = blob_read_uint8(blob);
+    src->nir_size = blob_read_uint32(blob);
+-   if (src->line_stipple_mode > 2) {
++   if (src->line_stipple_mode > 2 || src->conservative_rast_mode > 2) {
+       free(src);
+       return VK_ERROR_INCOMPATIBLE_SHADER_BINARY_EXT;
+    }
+@@ -27039,6 +27221,7 @@
+       blob_write_uint32(blob, sources[i]->set_layout_count);
+       blob_write_uint8(blob, sources[i]->static_set_mask);
+       blob_write_uint8(blob, sources[i]->line_stipple_mode);
++      blob_write_uint8(blob, sources[i]->conservative_rast_mode);
+       blob_write_uint32(blob, sources[i]->nir_size);
+       if (sources[i]->nir_size)
+          blob_write_bytes(blob, sources[i]->nir, sources[i]->nir_size);
+diff --git a/src/aurora/vulkan/hk_shader.h b/src/aurora/vulkan/hk_shader.h
+--- a/src/aurora/vulkan/hk_shader.h
++++ b/src/aurora/vulkan/hk_shader.h
+@@ -554,6 +554,9 @@
+    /* Pre-GS compute shader */
+    HK_GS_VARIANT_PRE,
+ 
++   /* Compute variant of HK_GS_VARIANT_RAST feeding chained conservative GS */
++   HK_GS_VARIANT_RAST_SW,
++
+    HK_GS_VARIANTS,
+ };
+ 
+@@ -563,6 +566,7 @@
+    [HK_GS_VARIANT_MAIN] = "Main",
+    [HK_GS_VARIANT_COUNT] = "Count",
+    [HK_GS_VARIANT_PRE] = "Pre-GS",
++   [HK_GS_VARIANT_RAST_SW] = "Rasterization (SW)",
+ };
+ /* clang-format on */
+ 
+@@ -1094,6 +1098,12 @@
+ hk_pre_gs_variant(struct hk_api_shader *obj)
+ {
+    return &obj->variants[HK_GS_VARIANT_PRE];
++}
++
++static struct hk_shader *
++hk_rast_sw_gs_variant(struct hk_api_shader *obj)
++{
++   return &obj->variants[HK_GS_VARIANT_RAST_SW];
+ }
+ 
+ static struct hk_shader *
+diff --git a/src/aurora/vulkan/hw_rate.h b/src/aurora/vulkan/hw_rate.h
+new file mode 100644
+--- /dev/null
++++ b/src/aurora/vulkan/hw_rate.h
+@@ -0,0 +1,114 @@
++// SPDX-License-Identifier: MIT
++// hackbook M5. Limited experiment for pure screen-space fragment programs.
++#pragma once
++
++static unsigned
++hw_coarse_rate(const struct vk_graphics_pipeline_state *s)
++{
++   if (!s || !s->fsr)
++      return 0;
++   const VkExtent2D d = s->fsr->fragment_size;
++   return (d.width == 2 ? 4u : 0u) | (d.height == 2 ? 1u : 0u);
++}
++
++/* Run one pure color computation per group of covered lanes. Keep the
++ * rasterizer, depth and color writes at full resolution. In particular, the
++ * top left lane may be a helper on a triangle edge. A fixed leader loses
++ * that triangle. Derivatives, external reads/writes, kill, interlocks and
++ * interpolated inputs are intentionally outside this experiment. */
++static bool
++hw_coarse_lower(nir_shader *nir, unsigned rate)
++{
++   nir_function_impl *impl = nir_shader_get_entrypoint(nir);
++   nir_block *block = nir_start_block(impl);
++   if (nir->info.internal || !rate || (rate & ~5u) ||
++       block != nir_impl_last_block(impl) || nir->info.fs.uses_sample_shading)
++      return false;
++
++   nir_intrinsic_instr *pos = NULL, *out = NULL;
++   nir_deref_instr *dest = NULL;
++   nir_foreach_instr(instr, block) {
++      switch (instr->type) {
++      case nir_instr_type_alu:
++      case nir_instr_type_load_const:
++         break;
++      case nir_instr_type_deref:
++         if (dest)
++            return false;
++         dest = nir_instr_as_deref(instr);
++         if (dest->deref_type != nir_deref_type_var ||
++             dest->var->data.mode != nir_var_shader_out ||
++             dest->var->data.location != FRAG_RESULT_DATA0)
++            return false;
++         break;
++      case nir_instr_type_intrinsic: {
++         nir_intrinsic_instr *in = nir_instr_as_intrinsic(instr);
++         if (in->intrinsic == nir_intrinsic_store_deref && !out)
++            out = in;
++         else if (in->intrinsic == nir_intrinsic_load_frag_coord && !pos)
++            pos = in;
++         else
++            return false;
++         break;
++      }
++      default: return false;
++      }
++   }
++   if (!out || !pos || !dest || nir_block_last_instr(block) != &out->instr ||
++       out->src[0].ssa != &dest->def || out->src[1].ssa->bit_size != 32 ||
++       out->src[1].ssa->num_components != 4 || nir_intrinsic_write_mask(out) != 15 ||
++       pos->def.num_components != 4 || pos->def.bit_size != 32 ||
++       (nir_def_components_read(&pos->def) & ~3u))
++      return false;
++
++   /* The only external effect (the output write) stays after reconvergence. */
++   nir_instr_move(nir_before_instr(&out->instr), &dest->instr);
++   nir_builder b = nir_builder_create(impl);
++   b.cursor = nir_after_instr(&pos->instr);
++   nir_def *xyzw[4];
++   for (unsigned c = 0; c < 4; ++c) {
++      nir_def *p = nir_channel(&b, &pos->def, c);
++      if (c < 2 && (rate & (c == 0 ? 4 : 1))) {
++         /* floor(x/2)*2 + 1, evaluated at the coarse geometric center. */
++         p = nir_fadd_imm(&b, nir_fmul_imm(&b, nir_ffloor(&b,
++                              nir_fmul_imm(&b, p, 0.5)), 2), 1);
++      }
++      xyzw[c] = p;
++   }
++   nir_def *center = nir_vec(&b, xyzw, 4);
++   nir_def_rewrite_uses_after(&pos->def, center);
++
++   nir_cf_list body;
++   b.cursor = nir_cf_extract(&body, nir_before_block(block), nir_before_instr(&dest->instr));
++   nir_def *lane = nir_iand_imm(&b, nir_load_subgroup_invocation(&b), 3);
++   nir_def *live = nir_inot(&b, nir_load_helper_invocation(&b, 1));
++   /* Encode the live mask with four constant quad shuffles. No assumptions
++    * about the number of replicated bits in a device-specific ballot. */
++   nir_def *bit = nir_b2i32(&b, live);
++   nir_def *active = nir_imm_int(&b, 0);
++   for (int i = 0; i < 4; ++i)
++      active = nir_ior(&b, active, nir_ishl_imm(&b,
++                 nir_quad_broadcast(&b, bit, nir_imm_int(&b, i)), i));
++   unsigned mask = rate == 1 ? 5 : rate == 4 ? 3 : 15;
++   unsigned offset = rate == 1 ? 1 : rate == 4 ? 2 : 0;
++   nir_def *group = nir_ishl(&b, nir_imm_int(&b, mask), nir_iand_imm(&b, lane, offset));
++   nir_def *valid = nir_iand(&b, active, group);
++   nir_def *leader = nir_bcsel(&b, nir_ine_imm(&b, valid, 0), nir_find_lsb(&b, valid), lane);
++   nir_def *zero = nir_imm_zero(&b, 4, 32);
++   nir_if *branch = nir_push_if(&b, nir_iand(&b, live, nir_ieq(&b, leader, lane)));
++   branch->control = nir_selection_control_dont_flatten;
++   b.cursor = nir_cf_reinsert(&body, b.cursor);
++   nir_pop_if(&b, branch);
++   nir_def *value = nir_if_phi(&b, out->src[1].ssa, zero);
++   nir_def *rgba[4];
++   for (unsigned c = 0; c < 4; ++c)
++      rgba[c] = nir_quad_broadcast(&b, nir_channel(&b, value, c), leader);
++   nir_src_rewrite(&out->src[1], nir_vec(&b, rgba, 4));
++   nir_progress(true, impl, nir_metadata_none);
++   nir->info.fs.require_full_quads = true;
++   nir_shader_gather_info(nir, impl);
++   nir->info.fs.needs_coarse_quad_helper_invocations = true;
++   nir->info.fs.needs_full_quad_helper_invocations = true;
++   nir_validate_shader(nir, "hackbook coarse lane selection");
++   return true;
++}
+diff --git a/src/aurora/vulkan/meson.build b/src/aurora/vulkan/meson.build
+--- a/src/aurora/vulkan/meson.build
++++ b/src/aurora/vulkan/meson.build
+@@ -170,6 +170,9 @@
+ if host_machine.system() == 'windows'
+   hk_files += files('hk_physical_device_win.c')
+ endif
++if with_platform_android
++  hk_files += files('hk_android.c')
++endif
+ 
+ hk_drirc = custom_target(
+   'hk_drirc',
+@@ -1605,7 +1608,7 @@
+ libvulkan_aurora = shared_library(
+   'vulkan_aurora',
+   link_whole : [libhk],
+-  link_args: [ld_args_build_id, borealis_lto_link],
++  link_args: [ld_args_build_id, with_platform_android ? ['-Wl,--build-id=sha1'] : [], borealis_lto_link],
+   gnu_symbol_visibility : 'hidden',
+   # honeykrisp Windows port: the driver is built with hidden visibility, so the
+   # loader-facing ICD entry points (vk_icdGetInstanceProcAddr,
+diff --git a/src/drm-shim/device.c b/src/drm-shim/device.c
+--- a/src/drm-shim/device.c
++++ b/src/drm-shim/device.c
+@@ -285,7 +285,24 @@
+    return 0;
+ }
+ 
++/* A buffer of another driver: only its size counts, nothing is drawn */
++static int
++drm_shim_ioctl_prime_import(int fd, unsigned long request, void *arg)
++{
++   struct drm_prime_handle *p = arg;
++   off_t size = lseek(p->fd, 0, SEEK_END);
++   if (size <= 0)
++      return -EINVAL;
++   struct shim_bo *bo = calloc(1, 256);
++   if (drm_shim_bo_init(bo, size))
++      return -ENOMEM;
++   p->handle = drm_shim_bo_get_handle(drm_shim_fd_lookup(fd), bo);
++   drm_shim_bo_put(bo);
++   return 0;
++}
++
+ ioctl_fn_t core_ioctls[] = {
++   [_IOC_NR(DRM_IOCTL_PRIME_FD_TO_HANDLE)] = drm_shim_ioctl_prime_import,
+    [_IOC_NR(DRM_IOCTL_VERSION)] = drm_shim_ioctl_version,
+    [_IOC_NR(DRM_IOCTL_GET_UNIQUE)] = drm_shim_ioctl_get_unique,
+    [_IOC_NR(DRM_IOCTL_GET_CAP)] = drm_shim_ioctl_get_cap,
+@@ -433,8 +450,8 @@
+ }
+ 
+ void
+-drm_shim_init_iomem_region(off64_t offset, size_t size,
+-                           void *(*mmap_handler)(size_t, int, int, off64_t))
++drm_shim_init_iomem_region(off_t offset, size_t size,
++                           void *(*mmap_handler)(size_t, int, int, off_t))
+ {
+    shim_device.iomem_region.mmap = mmap_handler;
+    shim_device.iomem_region.start = offset;
+@@ -446,7 +463,7 @@
+  */
+ void *
+ drm_shim_mmap(struct shim_fd *shim_fd, size_t length, int prot, int flags,
+-              int fd, off64_t offset)
++              int fd, off_t offset)
+ {
+    if (shim_device.iomem_region.mmap &&
+        offset >= shim_device.iomem_region.start &&
+diff --git a/src/drm-shim/drm_shim.c b/src/drm-shim/drm_shim.c
+--- a/src/drm-shim/drm_shim.c
++++ b/src/drm-shim/drm_shim.c
+@@ -331,6 +331,9 @@
+ }
+ 
+ /* Override libdrm's reading of various sysfs files for device enumeration. */
++/* Test only: until this is 0, real devices stay visible */
++PUBLIC int drm_shim_asleep;
++
+ PUBLIC FILE *fopen(const char *path, const char *mode)
+ {
+    drm_shim_init();
+@@ -341,12 +344,17 @@
+ 
+    return real_fopen(path, mode);
+ }
++#ifndef __ANDROID__
+ PUBLIC FILE *fopen64(const char *path, const char *mode)
+    __attribute__((alias("fopen")));
++#endif
+ 
+ /* Intercepts access(render_node_path) to trick drmGetMinorType */
+ PUBLIC int access(const char *path, int mode)
+ {
++   get_function_pointers();
++   if (drm_shim_asleep)
++      return real_access(path, mode);
+    drm_shim_init();
+ 
+    if (hide_drm_device_path(path)) {
+@@ -363,6 +371,14 @@
+ /* Intercepts open(render_node_path) to redirect it to the simulator. */
+ PUBLIC int open(const char *path, int flags, ...)
+ {
++   get_function_pointers();
++   if (drm_shim_asleep) {
++      va_list a;
++      va_start(a, flags);
++      mode_t m = va_arg(a, int);
++      va_end(a);
++      return real_open(path, flags, m);
++   }
+    drm_shim_init();
+ 
+    va_list ap;
+@@ -388,7 +404,9 @@
+ 
+    return fd;
+ }
++#ifndef __ANDROID__
+ PUBLIC int open64(const char*, int, ...) __attribute__((alias("open")));
++#endif
+ 
+ /* __open64_2 isn't declared unless _FORTIFY_SOURCE is defined. */
+ PUBLIC int __open64_2(const char *path, int flags);
+@@ -558,6 +576,7 @@
+    return 0;
+ }
+ 
++#ifndef __ANDROID__
+ PUBLIC int stat64(const char* path, struct stat64* stat_buf)
+ {
+    drm_shim_init();
+@@ -595,6 +614,7 @@
+ 
+    return 0;
+ }
++#endif
+ 
+ PUBLIC int fstat(int fd, struct stat* stat_buf)
+ {
+@@ -612,6 +632,7 @@
+    return 0;
+ }
+ 
++#ifndef __ANDROID__
+ PUBLIC int fstat64(int fd, struct stat64* stat_buf)
+ {
+    get_function_pointers();
+@@ -628,11 +649,15 @@
+    return 0;
+ }
+ #endif
++#endif
+ 
+ /* Tracks if the opendir was on /dev/dri. */
+ PUBLIC DIR *
+ opendir(const char *name)
+ {
++   get_function_pointers();
++   if (drm_shim_asleep)
++      return real_opendir(name);
+    drm_shim_init();
+ 
+    DIR *dir = real_opendir(name);
+@@ -684,6 +709,7 @@
+ /* If we're looking at /dev/dri, add our render node to the list
+  * before the real entries in the directory.
+  */
++#ifndef __ANDROID__
+ PUBLIC struct dirent64 *
+ readdir64(DIR *dir)
+ {
+@@ -708,6 +734,7 @@
+ 
+    return ent;
+ }
++#endif
+ 
+ /* Cleans up tracking of opendir("/dev/dri") */
+ PUBLIC int
+@@ -783,12 +810,22 @@
+  * our DRM fd to drm_shim_ioctl().
+  */
+ PUBLIC int
++#ifdef __ANDROID__
++ioctl(int fd, int android_request, ...)
++#else
+ ioctl(int fd, unsigned long request, ...)
++#endif
+ {
++#ifdef __ANDROID__
++   unsigned long request = (unsigned)android_request;
++#define request_arg android_request
++#else
++#define request_arg request
++#endif
+    get_function_pointers();
+ 
+    va_list ap;
+-   va_start(ap, request);
++   va_start(ap, request_arg);
+    void *arg = va_arg(ap, void *);
+    va_end(ap);
+ 
+@@ -817,13 +854,13 @@
+    if (cmd == F_DUPFD || cmd == F_DUPFD_CLOEXEC) {
+       if (shim_fd) {
+          drm_shim_fd_register(ret, shim_fd);
+-      } else {
++      } else if (!drm_shim_asleep && 0) {
+          /* x11_dri3_open / xcb_dri3_open_reply_fds will end up here. */
+          drmVersionPtr ver = drmGetVersion(fd);
+          if (ver) {
+             drm_shim_fd_register(fd, NULL);
+             drm_shim_fd_register(ret, drm_shim_fd_lookup(fd));
+-            drmFree(ver);
++            drmFreeVersion(ver);
+          }
+       }
+    }
+@@ -862,6 +899,7 @@
+    return real_mmap(addr, length, prot, flags, fd, offset);
+ }
+ 
++#ifndef __ANDROID__
+ PUBLIC void *
+ mmap64(void* addr, size_t length, int prot, int flags, int fd, off64_t offset)
+ {
+@@ -873,6 +911,7 @@
+ 
+    return real_mmap64(addr, length, prot, flags, fd, offset);
+ }
++#endif
+ 
+ void
+ drm_shim_pci_device_setup(uint16_t vendor_id, uint16_t device_id,
+@@ -948,6 +987,7 @@
+    free(uevent_content);
+ }
+ 
++#ifndef __ANDROID__
+ /* 32-bit glibc with _TIME_BITS=64 redirects callers of stat/fstat/ioctl to
+  * these symbols.  This file is built with _TIME_BITS=64 on such systems, so
+  * struct stat here already has the time64 layout.  The headers rename plain
+@@ -997,3 +1037,4 @@
+    va_end(args);
+    return shim_plain_fcntl64(fd, cmd, arg);
+ }
++#endif
+diff --git a/src/drm-shim/drm_shim.h b/src/drm-shim/drm_shim.h
+--- a/src/drm-shim/drm_shim.h
++++ b/src/drm-shim/drm_shim.h
+@@ -47,9 +47,9 @@
+ 
+    /* IOMEM region */
+    struct {
+-      off64_t start;
++      off_t start;
+       size_t size;
+-      void *(*mmap)(size_t length, int prot, int flags, off64_t offset);
++      void *(*mmap)(size_t length, int prot, int flags, off_t offset);
+    } iomem_region;
+ 
+    /* Lock for fd_map and mem_heap. */
+@@ -112,7 +112,7 @@
+ struct shim_fd *drm_shim_fd_lookup(int fd);
+ int drm_shim_ioctl(int fd, unsigned long request, void *arg);
+ void *drm_shim_mmap(struct shim_fd *shim_fd, size_t length, int prot, int flags,
+-                    int fd, off64_t offset);
++                    int fd, off_t offset);
+ 
+ int drm_shim_bo_init(struct shim_bo *bo, size_t size);
+ void drm_shim_bo_get(struct shim_bo *bo);
+@@ -121,8 +121,8 @@
+ int drm_shim_bo_get_handle(struct shim_fd *shim_fd, struct shim_bo *bo);
+ uint64_t drm_shim_bo_get_mmap_offset(struct shim_fd *shim_fd,
+                                      struct shim_bo *bo);
+-void drm_shim_init_iomem_region(off64_t offset, size_t size,
+-                                void *(*mmap_handler)(size_t, int, int, off64_t));
++void drm_shim_init_iomem_region(off_t offset, size_t size,
++                                void *(*mmap_handler)(size_t, int, int, off_t));
+ 
+ /* driver-specific hooks. */
+ void drm_shim_driver_init(void);
+diff --git a/src/poly/geometry.h b/src/poly/geometry.h
+--- a/src/poly/geometry.h
++++ b/src/poly/geometry.h
+@@ -409,9 +409,15 @@
+    uint32_t per_vertex_stride_B;
+    uint64_t per_vertex_buffer;
+    uint64_t per_vertex_outputs;
++
++   /* Half-pixel overestimation in NDC plus 1/256 px subpixel rounding margin
++    * ((1 + 1/128) / |viewport.width|, (1 + 1/128) / |viewport.height|) for
++    * VK_CONSERVATIVE_RASTERIZATION_MODE_OVERESTIMATE_EXT. */
++   float conservative_ndc_half_x;
++   float conservative_ndc_half_y;
+ } PACKED;
+-static_assert(sizeof(struct poly_geometry_params) == 92 * 4,
+-              "struct poly_geometry_params must be 92 words");
++static_assert(sizeof(struct poly_geometry_params) == 94 * 4,
++              "struct poly_geometry_params must be 94 words");
+ 
+ static inline void
+ poly_geometry_params_init(struct poly_geometry_params *p,
+diff --git a/src/util/compress.c b/src/util/compress.c
+--- a/src/util/compress.c
++++ b/src/util/compress.c
+@@ -96,7 +96,7 @@
+    strm.avail_in = in_data_size;
+    strm.avail_out = out_buff_size;
+ 
+-   int ret = deflateInit(&strm, Z_BEST_COMPRESSION);
++   int ret = deflateInit(&strm, 3 /* Level 9 took 5 % of the compile time */);
+    if (ret != Z_OK) {
+        (void) deflateEnd(&strm);
+        return 0;
+diff --git a/src/util/u_gralloc/meson.build b/src/util/u_gralloc/meson.build
+--- a/src/util/u_gralloc/meson.build
++++ b/src/util/u_gralloc/meson.build
+@@ -15,6 +15,7 @@
+   'u_gralloc_cros_api.c',
+   'u_gralloc_libdrm.c',
+   'u_gralloc_qcom.c',
++  'u_gralloc_minigbm.c',
+ )
+ 
+ if dep_android_ui.found()
+diff --git a/src/util/u_gralloc/u_gralloc.c b/src/util/u_gralloc/u_gralloc.c
+--- a/src/util/u_gralloc/u_gralloc.c
++++ b/src/util/u_gralloc/u_gralloc.c
+@@ -23,6 +23,7 @@
+    enum u_gralloc_type type;
+    struct u_gralloc *(*create)();
+ } u_grallocs[] = {
++   {.type = U_GRALLOC_TYPE_MINIGBM, .create = u_gralloc_minigbm_create},
+    /* Prefer the CrOS API as it is significantly faster than IMapper4 */
+    {.type = U_GRALLOC_TYPE_CROS, .create = u_gralloc_cros_api_create},
+ #ifdef USE_IMAPPER4_METADATA_API
+diff --git a/src/util/u_gralloc/u_gralloc.h b/src/util/u_gralloc/u_gralloc.h
+--- a/src/util/u_gralloc/u_gralloc.h
++++ b/src/util/u_gralloc/u_gralloc.h
+@@ -57,6 +57,7 @@
+    U_GRALLOC_TYPE_CROS,
+    U_GRALLOC_TYPE_LIBDRM,
+    U_GRALLOC_TYPE_QCOM,
++   U_GRALLOC_TYPE_MINIGBM,
+    U_GRALLOC_TYPE_FALLBACK,
+    U_GRALLOC_TYPE_COUNT,
+ };
+diff --git a/src/util/u_gralloc/u_gralloc_internal.h b/src/util/u_gralloc/u_gralloc_internal.h
+--- a/src/util/u_gralloc/u_gralloc_internal.h
++++ b/src/util/u_gralloc/u_gralloc_internal.h
+@@ -36,6 +36,7 @@
+ extern struct u_gralloc *u_gralloc_imapper_api_create(void);
+ #endif
+ extern struct u_gralloc *u_gralloc_qcom_create(void);
++extern struct u_gralloc *u_gralloc_minigbm_create(void);
+ extern struct u_gralloc *u_gralloc_libdrm_create(void);
+ extern struct u_gralloc *u_gralloc_fallback_create(void);
+ 
+diff --git a/src/util/u_gralloc/u_gralloc_minigbm.c b/src/util/u_gralloc/u_gralloc_minigbm.c
+new file mode 100644
+--- /dev/null
++++ b/src/util/u_gralloc/u_gralloc_minigbm.c
+@@ -0,0 +1,97 @@
++/*
++ * SPDX-License-Identifier: MIT
++ *
++ * The buffers of minigbm, read from their handle. Newer versions of Android
++ * have no gralloc module that answers for them.
++ */
++
++#include "u_gralloc_internal.h"
++
++#include "drm-uapi/drm_fourcc.h"
++#include "util/log.h"
++#include "util/u_memory.h"
++
++#include <cutils/properties.h>
++#include <errno.h>
++#include <hardware/gralloc.h>
++#include <string.h>
++
++/* Where the parts of cros_gralloc_handle are in native_handle_t::data. The
++ * first five are for file descriptors, used or not. */
++enum {
++   MINIGBM_STRIDES = 5,
++   MINIGBM_OFFSETS = 9,
++   MINIGBM_SIZES = 13,
++   MINIGBM_FORMAT = 20,
++   MINIGBM_MODIFIER = 22,
++   MINIGBM_MAGIC = 26,
++   MINIGBM_PLANES = 31,
++   MINIGBM_LENGTH = 32,
++};
++
++static int
++minigbm_get_buffer_info(struct u_gralloc *gralloc,
++                        struct u_gralloc_buffer_handle *hnd,
++                        struct u_gralloc_buffer_basic_info *out)
++{
++   const native_handle_t *handle = hnd->handle;
++   if (!handle || handle->numFds < 1 ||
++       handle->numFds + handle->numInts < MINIGBM_LENGTH)
++      return -EINVAL;
++
++   const uint32_t *d = (const uint32_t *)handle->data;
++   if (d[MINIGBM_MAGIC] != 0xabcddcba) {
++      mesa_loge("not a buffer of minigbm");
++      return -EINVAL;
++   }
++
++   const uint32_t planes = d[MINIGBM_PLANES];
++   if (planes < 1 || planes > ARRAY_SIZE(out->fds))
++      return -EINVAL;
++
++   *out = (struct u_gralloc_buffer_basic_info){
++      .drm_fourcc = d[MINIGBM_FORMAT],
++      .modifier = d[MINIGBM_MODIFIER] |
++                  ((uint64_t)d[MINIGBM_MODIFIER + 1] << 32),
++      .num_planes = planes,
++   };
++   if (out->modifier == DRM_FORMAT_MOD_INVALID)
++      out->modifier = DRM_FORMAT_MOD_LINEAR;
++
++   /* Android's YV12 has a code of its own in minigbm, because the distance of
++    * its lines is fixed. Everything else is DRM_FORMAT_YVU420, and the
++    * distances come from the handle anyway. */
++   if (out->drm_fourcc == fourcc_code('9', '9', '9', '7'))
++      out->drm_fourcc = DRM_FORMAT_YVU420;
++
++   for (uint32_t i = 0; i < planes; i++) {
++      out->fds[i] = handle->data[0];
++      out->strides[i] = d[MINIGBM_STRIDES + i];
++      out->offsets[i] = d[MINIGBM_OFFSETS + i];
++   }
++
++   return 0;
++}
++
++static int
++destroy(struct u_gralloc *gralloc)
++{
++   FREE(gralloc);
++   return 0;
++}
++
++struct u_gralloc *
++u_gralloc_minigbm_create()
++{
++   char name[PROP_VALUE_MAX];
++   if (property_get("ro.hardware.gralloc", name, "") <= 0 ||
++       strcmp(name, "minigbm"))
++      return NULL;
++
++   struct u_gralloc *gr = CALLOC_STRUCT(u_gralloc);
++   if (!gr)
++      return NULL;
++   gr->ops.get_buffer_basic_info = minigbm_get_buffer_info;
++   gr->ops.destroy = destroy;
++   return gr;
++}

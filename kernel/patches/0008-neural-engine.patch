@@ -1,0 +1,107 @@
+The Neural Engine firmware of macOS 27.3 (26C5035r)
+
+The loader hands over the firmware of the installed macOS, and the driver only starts one it knows.
+---
+diff --git a/drivers/accel/ane/ane_fw_platform.c b/drivers/accel/ane/ane_fw_platform.c
+--- a/drivers/accel/ane/ane_fw_platform.c
++++ b/drivers/accel/ane/ane_fw_platform.c
+@@ -817,6 +817,28 @@
+ 	.dapf_count = 4
+ 
+ /*
++ * The macOS 27.3 (26C5035r) firmware (h17_ane_fw_theia_j73y, RTKit 3514.60.8):
++ * TEXT 0xec000 and DATA 0x280000, DATA at 0x100_000e_c000. The loader fills
++ * ce_env (0x4000 at 0xe5ac0) and text_env (0x20 at 0xe9ac0); the code pin is
++ * from the image with both zeroed.
++ */
++static const u8 ane_t8142_code_26c5035[] = {
++	0x50, 0xcb, 0xf7, 0xab, 0xd4, 0xa1, 0x20, 0x6d,
++	0x6b, 0x08, 0x29, 0x74, 0x69, 0x75, 0xcf, 0xca,
++	0xa8, 0x35, 0xc3, 0xd3, 0x55, 0xa8, 0xda, 0xc6,
++	0x50, 0x53, 0x85, 0xb7, 0x76, 0x32, 0xd3, 0x4e,
++};
++
++static const struct ane_fw_platform ane_t8142_platform_26c5035 = {
++	ANE_T8142_PLATFORM,
++	.build_name = "27.3 26C5035r",
++	.preload_dva = { 0x10000000000, 0x100000ec000 },
++	.preload_size = { 0xec000, 0x280000 },
++	.text_code_pin = ane_t8142_code_26c5035,
++	.text_env = { { 0xe5ac0, 0x4000 }, { 0xe9ac0, 0x20 } },
++};
++
++/*
+  * The macOS 27.2 (26B123) firmware, which 27.2.1 (26B131) ships unchanged:
+  * the 27.2 host ADT has iBoot preload TEXT 0xbc000 and DATA 0x2b0000, DATA
+  * at 0x100_000b_c000; both end where 27.0's do. Its TEXT has two sections
+@@ -839,6 +861,7 @@
+ 	.preload_size = { 0xbc000, 0x2b0000 },
+ 	.text_code_pin = ane_t8142_code_26b123,
+ 	.text_env = { { 0xb4f80, 0x4000 }, { 0xb8f80, 0x20 } },
++	.next_build = &ane_t8142_platform_26c5035,
+ };
+ 
+ /*
+diff --git a/drivers/accel/ane/ane_fw_platform_test.c b/drivers/accel/ane/ane_fw_platform_test.c
+--- a/drivers/accel/ane/ane_fw_platform_test.c
++++ b/drivers/accel/ane/ane_fw_platform_test.c
+@@ -433,11 +433,13 @@
+ static void ane_t8142_bridge_ops_test(struct kunit *test)
+ {
+ 	const struct ane_fw_platform *b27_0 = &ane_t8142_platform, *b27_2 = b27_0->next_build;
+-	const struct ane_fw_platform *builds[] = { b27_0, b27_2 };
++	const struct ane_fw_platform *b27_3 = b27_2 ? b27_2->next_build : NULL;
++	const struct ane_fw_platform *builds[] = { b27_0, b27_2, b27_3 };
+ 	unsigned int i, j;
+ 
+ 	KUNIT_ASSERT_NOT_NULL(test, b27_2);
+-	KUNIT_EXPECT_NULL(test, b27_2->next_build);
++	KUNIT_ASSERT_NOT_NULL(test, b27_3);
++	KUNIT_EXPECT_NULL(test, b27_3->next_build);
+ 	KUNIT_EXPECT_EQ(test, ane_h17_platform.irq_role, ANE_FW_IRQ_CHANNELS);
+ 	KUNIT_EXPECT_EQ(test, ane_h17_platform.peer_doorbell, 0x1660000U);
+ 	KUNIT_EXPECT_EQ(test, ane_h17_platform.peer_doorbell_value, 0x1U);
+diff --git a/drivers/accel/ane/ane_fw_cold.c b/drivers/accel/ane/ane_fw_cold.c
+--- a/drivers/accel/ane/ane_fw_cold.c
++++ b/drivers/accel/ane/ane_fw_cold.c
+@@ -3332,7 +3332,7 @@
+ 			      IOMMU_READ | IOMMU_WRITE, &b->pool);
+ 	if (ret)
+ 		return ret;
+-	ret = ane_fw_alloc_at(b, ANE_FW_IPC_DVA, SZ_64K,
++	ret = ane_fw_alloc_at(b, ANE_FW_IPC_DVA, ANE_FW_HEAP_DVA - ANE_FW_IPC_DVA,
+ 			      IOMMU_READ | IOMMU_WRITE, &b->ipc);
+ 	if (ret)
+ 		return ret;
+@@ -3368,6 +3368,7 @@
+ 	u8 *init = b->pool.cpu + 0x180;
+ 	u64 table;
+ 	unsigned int i;
++	u32 ipc;
+ 	int ret;
+ 
+ 	/* A cold boot starts the firmware in Exclave mode again. */
+@@ -3383,10 +3384,12 @@
+ 	if (ret)
+ 		return ret;
+ 	dev_dbg(&b->pdev->dev, "ANE boot: READY\n");
+-	if (ane_rd32(b, scratch) != 8 || ane_rd32(b, scratch + 4) != 0xc440 ||
++	/* The IPC size less one: 0xc440 up to 27.2, 0x10440 since 27.3. The rings are where the table says. */
++	ipc = ane_rd32(b, scratch + 4);
++	if (ane_rd32(b, scratch) != 8 || ipc < ANE_FW_TABLE_SIZE || ipc >= b->ipc.size ||
+ 	    ane_rd32(b, scratch + 12) != 0xf00000 || ane_rd32(b, scratch + 16)) {
+ 		dev_info(&b->pdev->dev, "ANE boot READY scratch mismatch: %#x %#x %#x %#x %#x\n",
+-			 ane_rd32(b, scratch), ane_rd32(b, scratch + 4),
++			 ane_rd32(b, scratch), ipc,
+ 			 ane_rd32(b, scratch + 8), ane_rd32(b, scratch + 12),
+ 			 ane_rd32(b, scratch + 16));
+ 		return -EPROTO;
+@@ -3396,7 +3399,7 @@
+ 	put_unaligned_le64(0xfc80000, init + 0x18);
+ 	put_unaligned_le64(b->heap.dva, init + 0x20);
+ 	put_unaligned_le64(b->heap.size, init + 0x28);
+-	put_unaligned_le64(0xc441, init + 0x50);
++	put_unaligned_le64((u64)ipc + 1, init + 0x50);
+ 	put_unaligned_le64(b->pool.dva, init + 0x58);
+ 	put_unaligned_le64(b->pool.size, init + 0x60);
+ 	put_unaligned_le32(64, init + 0x68);

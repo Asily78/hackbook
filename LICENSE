@@ -1,0 +1,42 @@
+Hackbook
+Copyright (c) 2026 Asil
+
+Hackbook is free software. You can use it, study it, change it and share it
+under the terms of the GNU General Public License, version 3 or (at your
+option) any later version. The text is in licenses/GPL-3.0.txt.
+
+In short: whoever passes on Hackbook, or something made from it, has to pass
+on its complete source code under the same licence, keep the copyright notices
+and say what was changed. It cannot become part of a closed program.
+
+It comes without any warranty, as sections 15 and 16 of the licence say. It
+changes the disk and the startup of a computer, and it controls speakers and
+other hardware. You use it at your own risk.
+
+
+ADDITIONAL TERMS, under section 7 of the licence
+
+- Notices (7b). The line "Copyright (c) 2026 Asil", the file NOTICE and the
+  link to github.com/Asily78/hackbook have to stay in the source and in the
+  place where a program shows its legal notices.
+- Origin (7c). A changed version has to be marked as changed, and it must not
+  be presented as the original Hackbook.
+- Names (7e). The licence gives no right to use the name Hackbook
+  or its logo for another product. Saying truthfully that
+  something is based on Hackbook is fine.
+- Permission. You may combine the program with the system libraries and the
+  drivers of Android and GooglebookOS, and with those of macOS, and pass on the
+  result of our part. Their own licences apply to them.
+
+
+OTHER LICENCES
+
+- The folders kernel and loader, and every other file that says GPL-2.0 at its
+  top, are under the GNU General Public License, version 2 only, like Linux and
+  Aura. The text is in licenses/GPL-2.0.txt.
+- The parts that come from other projects keep the licence of their project:
+  the folder speakers without own-speaker, video/core/src/decoder,
+  video/include, graphics/mesa.patch and what NOTICE lists besides.
+
+Up to commit a94241a the project carried the MIT licence. It was never
+published in that form.

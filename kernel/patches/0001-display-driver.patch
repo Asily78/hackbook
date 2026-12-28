@@ -1,0 +1,305 @@
+drm/apple: talk to the display firmware of macOS 27.3
+
+The calls moved by one from A521 on and the swap request grew to 0x1144 bytes.
+---
+diff --git a/arch/arm64/boot/dts/apple/t8142-j813.dts b/arch/arm64/boot/dts/apple/t8142-j813.dts
+--- a/arch/arm64/boot/dts/apple/t8142-j813.dts
++++ b/arch/arm64/boot/dts/apple/t8142-j813.dts
+@@ -1317,3 +1317,27 @@
+ #include "t8142-j813-usb4.dtsi"
+ 
+ #include "macbook-air-13-camera-cutout.dtsi"
++
++/*
++ * The headset jack reports the plug on ring sense (ADT audio-codec-output
++ * has enable-ringsense = 1, ringsense-inverted = 1). With tip sense an empty
++ * jack counts as plugged in, and all sound goes there.
++ */
++&jack_codec {
++	cirrus,ring-sense-detect;
++};
++
++/*
++ * No USB4 router: there is no driver for it here, and the USB-C ports
++ * would wait for it until the probe timeout.
++ */
++/delete-node/ &typec0_usb4;
++/delete-node/ &typec1_usb4;
++/delete-node/ &acio0_tbt;
++/delete-node/ &acio1_tbt;
++&acio0 {
++	status = "disabled";
++};
++&acio1 {
++	status = "disabled";
++};
+diff --git a/drivers/gpu/drm/apple/apple_drv.c b/drivers/gpu/drm/apple/apple_drv.c
+--- a/drivers/gpu/drm/apple/apple_drv.c
++++ b/drivers/gpu/drm/apple/apple_drv.c
+@@ -69,7 +69,7 @@
+ #include "iomfb_v27.h"
+ #include "t8132_ext_drm.h"
+ 
+-#define DRIVER_NAME     "apple"
++#define DRIVER_NAME     "vkms"
+ #define DRIVER_DESC     "Apple display controller DRM driver"
+ 
+ #define MAX_COPROCESSORS 8
+@@ -557,7 +557,7 @@
+ 	.desc			= DRIVER_DESC,
+ 	.major			= 1,
+ 	.minor			= 0,
+-	.driver_features	= DRIVER_MODESET | DRIVER_GEM | DRIVER_ATOMIC | DRIVER_SYNCOBJ | DRIVER_SYNCOBJ_TIMELINE,
++	.driver_features	= DRIVER_MODESET | DRIVER_GEM | DRIVER_ATOMIC | DRIVER_RENDER | DRIVER_SYNCOBJ | DRIVER_SYNCOBJ_TIMELINE,
+ 	.fops			= &apple_fops,
+ };
+ 
+diff --git a/drivers/gpu/drm/apple/dcp-firmware-test.c b/drivers/gpu/drm/apple/dcp-firmware-test.c
+--- a/drivers/gpu/drm/apple/dcp-firmware-test.c
++++ b/drivers/gpu/drm/apple/dcp-firmware-test.c
+@@ -54,7 +54,7 @@
+ 				     earlier[dcpep_swap_submit].tag,
+ 				     sizeof(methods[dcpep_swap_submit].tag)), 0);
+ 	KUNIT_EXPECT_EQ(test, dcp_v27_method_table(&dev, "27.2.0"), DCP_FIRMWARE_V_27_0);
+-	KUNIT_EXPECT_EQ(test, dcp_v27_method_table(&dev, "27.3.0"), DCP_FIRMWARE_UNKNOWN);
++	KUNIT_EXPECT_EQ(test, dcp_v27_method_table(&dev, "27.3.0"), DCP_FIRMWARE_V_27_0);
+ 	KUNIT_EXPECT_EQ(test, dcp_v27_method_table(&dev, "27.2.1"), DCP_FIRMWARE_UNKNOWN);
+ 
+ 	incomplete = kunit_kmalloc(test, sizeof(*methods) * dcpep_num_methods, GFP_KERNEL);
+diff --git a/drivers/gpu/drm/apple/dcp-internal.h b/drivers/gpu/drm/apple/dcp-internal.h
+--- a/drivers/gpu/drm/apple/dcp-internal.h
++++ b/drivers/gpu/drm/apple/dcp-internal.h
+@@ -1248,6 +1248,9 @@
+ 	bool v27_a407;
+ 	struct dcp_swap_submit_req_v27_a407 present_v27_a407;
+ 	struct dcp_swap_submit_req_v27_a407 peer_present_v27_a407;
++	/* Firmware 27.3: present_v27 goes out in the longer form of that build. */
++	bool v27_3;
++	u8 present_v27_3[DCP_V27_3_SWAP_SIZE] __aligned(8);
+ 
+ 	/* DCP shared memory */
+ 	void *shmem;
+diff --git a/drivers/gpu/drm/apple/dcp.c b/drivers/gpu/drm/apple/dcp.c
+--- a/drivers/gpu/drm/apple/dcp.c
++++ b/drivers/gpu/drm/apple/dcp.c
+@@ -11468,6 +11468,7 @@
+ 		/* dcp->hw is filled in later; the variant is the match data's. */
+ 		dcp->v27_methods = iomfb_v27_variant_methods(compat_str,
+ 							     hw->v27_variant);
++		dcp->v27_3 = iomfb_v27_3(compat_str);
+ 		if (dcp->v27_j714s) {
+ 			const struct dcp_method_entry *own =
+ 				iomfb_v27_methods_j714s(dev, dcp->v27_methods);
+diff --git a/drivers/gpu/drm/apple/iomfb.c b/drivers/gpu/drm/apple/iomfb.c
+--- a/drivers/gpu/drm/apple/iomfb.c
++++ b/drivers/gpu/drm/apple/iomfb.c
+@@ -2162,6 +2162,11 @@
+ 		req->surf_iova[0] = tx->dma_addr;
+ 		req_ptr = req;
+ 		req_len = sizeof(*req);
++		if (dcp->v27_3) {
++			iomfb_v27_3_swap(dcp->present_v27_3, req);
++			req_ptr = dcp->present_v27_3;
++			req_len = sizeof(dcp->present_v27_3);
++		}
+ 	}
+ 
+ 	return dcp_push_context(dcp, dcp_call_context(dcp, false),
+diff --git a/drivers/gpu/drm/apple/iomfb.h b/drivers/gpu/drm/apple/iomfb.h
+--- a/drivers/gpu/drm/apple/iomfb.h
++++ b/drivers/gpu/drm/apple/iomfb.h
+@@ -253,6 +253,7 @@
+ 
+ /* The IOMFB method table of a firmware 27.x build, by its compat string; NULL if unknown. */
+ const struct dcp_method_entry *iomfb_v27_methods(const char *compat);
++bool iomfb_v27_3(const char *compat);
+ /*
+  * Firmware 27 method numbering of a display processor generation, from its
+  * match data: the common one, or a generation that numbers some methods
+diff --git a/drivers/gpu/drm/apple/iomfb_template.c b/drivers/gpu/drm/apple/iomfb_template.c
+--- a/drivers/gpu/drm/apple/iomfb_template.c
++++ b/drivers/gpu/drm/apple/iomfb_template.c
+@@ -687,6 +687,14 @@
+ 					    dcp->present_v27.swap.brightness_update,
+ 					    dcp->edr_present_sdr);
+ 		dcp_flip_clock_start(dcp, request->swap.swap_id);
++		if (dcp->v27_3) {
++			iomfb_v27_3_swap(dcp->present_v27_3, &dcp->present_v27);
++			dcp_push(dcp, oob, &dcp_methods[dcpep_swap_submit],
++				 sizeof(dcp->present_v27_3),
++				 sizeof(struct dcp_swap_submit_resp_h17p),
++				 dcp->present_v27_3, cb, cookie);
++			return;
++		}
+ 		data = &dcp->present_v27;
+ #else
+ 		data = &dcp->present_h17p;
+diff --git a/drivers/gpu/drm/apple/iomfb_v27.c b/drivers/gpu/drm/apple/iomfb_v27.c
+--- a/drivers/gpu/drm/apple/iomfb_v27.c
++++ b/drivers/gpu/drm/apple/iomfb_v27.c
+@@ -93,6 +93,31 @@
+ 	wire->unkoutbool_null = request->unkoutbool_null;
+ 	wire->unknown_pointer_null = request->unknown_pointer_null;
+ 	wire->unknown_output_null = request->unknown_output_null;
++}
++
++/*
++ * The 27.3 swap request (dcp->v27_3): the A458 request of 27.2 with 0x150
++ * bytes added to the swap record. 0x40 of them are ahead of swap_id, 0x20 more
++ * ahead of the brightness block and the rest after it; the surfaces and the
++ * tail keep their layout. The offsets are those the handler in the J813's 27.3
++ * image reads. swap_intent, whose new place is not known, is left at zero.
++ */
++void iomfb_v27_3_swap(u8 *wire, const struct dcp_swap_submit_req_v27 *req)
++{
++	const u8 *src = (const u8 *)req;
++	const size_t geom = offsetof(struct dcp_swap_v27, swap_id);
++	const size_t geom_end = offsetof(struct dcp_swap_v27, reserved_158);
++	const size_t light = offsetof(struct dcp_swap_v27, brightness_update);
++	const size_t light_end = offsetof(struct dcp_swap_v27, reserved_3ee);
++	const size_t tail = offsetof(struct dcp_swap_submit_req_v27, surf);
++
++	static_assert(sizeof(*req) + 0x150 == DCP_V27_3_SWAP_SIZE);
++
++	memset(wire, 0, DCP_V27_3_SWAP_SIZE);
++	memcpy(wire, src, offsetof(struct dcp_swap_v27, debug_info));
++	memcpy(wire + geom + 0x40, src + geom, geom_end - geom);
++	memcpy(wire + light + 0x60, src + light, light_end - light);
++	memcpy(wire + tail + 0x150, src + tail, sizeof(*req) - tail);
+ }
+ 
+ struct dcp_h17p_hotplug_request {
+@@ -342,15 +367,12 @@
+ };
+ 
+ /*
+- * Firmware 27.3: only the methods seen, with the request and reply sizes this
+- * driver uses, in a trace of the calls the macOS 27.3 display driver makes to
+- * the DCP of a J716s while it starts. Three are one above their 27.2 IDs
+- * (set_display_refresh_properties A526, flush_supports_power A529,
+- * register_dfb_surface A534) and create_default_fb is still A504, so 27.3 has
+- * one more method somewhere between those. That trace has no display client,
+- * so it has no mode set, swap or power state call, and the methods it does not
+- * show have no entry here. Until a trace shows them the table is incomplete
+- * and the driver does not start this firmware (iomfb_v27_missing_method()).
++ * Firmware 27.3: the 27.2 table with one method inserted at A521, so A521-A542
++ * of 27.2 are one higher and every other ID is unchanged. The eight IDs that
++ * move agree with a trace of the macOS 27.3 display driver on a J716s (A526,
++ * A529, A534). The rest, and the request size of each method, was read from
++ * the dispatch code of the J813's DCP image (26C5035, AppleDCP-1317.60.10).
++ * The swap request is longer than that of 27.2: see iomfb_v27_3_swap().
+  */
+ static const struct dcp_method_entry dcp_methods_27_3[dcpep_num_methods] = {
+ 	IOMFB_METHOD("A000", dcpep_late_init_signal),
+@@ -360,6 +382,14 @@
+ 	IOMFB_METHOD("A390", dcpep_set_create_dfb),
+ 	IOMFB_METHOD("A391", iomfbep_a358_vi_set_temperature_hint),
+ 	IOMFB_METHOD("A451", dcpep_start_signal),
++	IOMFB_METHOD("A456", dcpep_swap_start),
++	IOMFB_METHOD("A458", dcpep_swap_submit),
++	IOMFB_METHOD("A461", dcpep_set_display_device),
++	IOMFB_METHOD("A462", dcpep_is_main_display),
++	IOMFB_METHOD("A463", dcpep_set_digital_out_mode),
++	IOMFB_METHOD("A473", iomfbep_set_matrix),
++	IOMFB_METHOD("A477", iomfbep_get_color_remap_mode),
++	IOMFB_METHOD("A500", dcpep_set_parameter_dcp),
+ 	IOMFB_METHOD("A504", dcpep_create_default_fb),
+ 	IOMFB_METHOD("A037", dcpep_get_dfb_compression_info),
+ 	IOMFB_METHOD("A036", dcpep_get_dfb_info),
+@@ -370,9 +400,42 @@
+ 	IOMFB_METHOD("A035", dcpep_dfb_query),
+ 	IOMFB_METHOD("A385", dcpep_dfb_ready_query),
+ 	IOMFB_METHOD("A353", dcpep_pipe_query_353),
++	IOMFB_METHOD("A352", dcpep_pipe_set_352),
++	IOMFB_METHOD("A465", dcpep_pipe_cfg_415),
++	IOMFB_METHOD("A033", dcpep_pipe_cfg_031),
++	IOMFB_METHOD("A464", dcpep_pipe_cfg_414),
++	IOMFB_METHOD("A540", dcpep_pipe_query_478),
++	IOMFB_METHOD("A536", dcpep_pipe_query_474),
++	IOMFB_METHOD("A538", dcpep_pipe_set_476),
++	IOMFB_METHOD("A478", iomfbep_set_brightness_correction),
++	IOMFB_METHOD("A508", dcpep_enable_disable_video_power_savings),
++	IOMFB_METHOD("A516", dcpep_first_client_open),
++	IOMFB_METHOD("A517", iomfbep_last_client_close),
+ 	IOMFB_METHOD("A526", dcpep_set_display_refresh_properties),
+ 	IOMFB_METHOD("A529", dcpep_flush_supports_power),
++	IOMFB_METHOD("A530", iomfbep_abort_swaps_dcp),
++	IOMFB_METHOD("A535", dcpep_set_power_state),
+ 	IOMFB_METHOD("A534", dcpep_register_dfb_surface),
++	IOMFB_METHOD("A550", dcpep_unnamed_500),
++	IOMFB_METHOD("A115", dcpep_v27_sleep_a115),
++	IOMFB_METHOD("A492", dcpep_v27_wake_a442),
++	IOMFB_METHOD("A360", dcpep_v27_peer_a360),
++	IOMFB_METHOD("A361", dcpep_v27_peer_a361),
++	IOMFB_METHOD("A362", dcpep_v27_peer_a362),
++	IOMFB_METHOD("A364", dcpep_v27_peer_a364),
++	IOMFB_METHOD("A365", dcpep_v27_peer_a365),
++	IOMFB_METHOD("A366", dcpep_v27_peer_a366),
++	IOMFB_METHOD("A367", dcpep_v27_peer_a367),
++	IOMFB_METHOD("A368", dcpep_v27_peer_a368),
++	IOMFB_METHOD("A369", dcpep_v27_peer_a369),
++	IOMFB_METHOD("A370", dcpep_v27_peer_a370),
++	IOMFB_METHOD("A371", dcpep_v27_peer_a371),
++	IOMFB_METHOD("A372", dcpep_v27_peer_a372),
++	IOMFB_METHOD("A373", dcpep_v27_peer_a373),
++	IOMFB_METHOD("A499", dcpep_v27_peer_a449),
++	IOMFB_METHOD("A007", dcpep_v27_cm_mode_a007),
++	IOMFB_METHOD("A119", dcpep_v27_set_block_a119),
++	IOMFB_METHOD("A120", dcpep_v27_get_block_a120),
+ };
+ 
+ /*
+@@ -394,6 +457,15 @@
+ 		return NULL;
+ 	}
+ 	return NULL;
++}
++
++/*
++ * The first 27.3 betas call their firmware 27.2.98.x. A loader that does not
++ * know one passes that number on as it is.
++ */
++bool iomfb_v27_3(const char *compat)
++{
++	return !strcmp(compat, "27.3.0") || !strcmp(compat, "27.2.98.1");
+ }
+ 
+ const struct dcp_method_entry *iomfb_v27_methods(const char *compat)
+@@ -402,7 +474,7 @@
+ 		return dcp_methods_27_0;
+ 	if (!strcmp(compat, "27.2.0"))
+ 		return dcp_methods_27_2;
+-	if (!strcmp(compat, "27.3.0"))
++	if (iomfb_v27_3(compat))
+ 		return dcp_methods_27_3;
+ 	return NULL;
+ }
+@@ -414,11 +486,9 @@
+  *
+  * 27.3: 0x4f. With it sent, an XRGB8888 surface with X = 0 kept the K114c
+  * panel lit with the current frame in 41 of 41 camera samples, where
+- * 0x49, accepted with status 0, left it dark (linux#1878). The 27.3 table
+- * here has no A352 entry, so this driver never sends it on 27.3
+- * (iomfb_v27_opaque_x_id()); the id is kept as the measured reference.
++ * 0x49, accepted with status 0, left it dark (linux#1878).
+  *
+- * 27.2, the only build this driver sends it on: 0x4f, as on 27.3. macOS
++ * 27.2: 0x4f, as on 27.3. macOS
+  * 27.2.1 on the K114s uses A352 0x49 as 27.3 does, not as opaque-X: it
+  * sets it to 1 on entering a PQ mode and back to 0 on leaving it (our HV
+  * trace of its DCP calls, traces/display/20261129-hv-dcp). Measured on the
+diff --git a/drivers/gpu/drm/apple/iomfb_v27.h b/drivers/gpu/drm/apple/iomfb_v27.h
+--- a/drivers/gpu/drm/apple/iomfb_v27.h
++++ b/drivers/gpu/drm/apple/iomfb_v27.h
+@@ -137,6 +137,11 @@
+ 				const struct dcp_swap_submit_req_h17p *request);
+ void iomfb_serialize_present_v27_a407(struct dcp_swap_submit_req_v27_a407 *wire,
+ 				      const struct dcp_swap_submit_req_h17p *request);
++
++/* The size of the 27.3 swap request, see iomfb_v27_3_swap(). */
++#define DCP_V27_3_SWAP_SIZE 0x1144
++void iomfb_v27_3_swap(u8 *wire, const struct dcp_swap_submit_req_v27 *req);
++
+ /* D003 extended bandwidth reply: the short reply plus its scratch slot */
+ struct dcp_v27_rt_bw_extended_reply {
+ 	struct apple_dcp_h17p_rt_bw_config config;

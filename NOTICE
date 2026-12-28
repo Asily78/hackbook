@@ -1,0 +1,87 @@
+Hackbook, Copyright (c) 2026 Asil, github.com/Asily78/hackbook, is under
+GPL-3.0-or-later with the additional terms in LICENSE. AI was used in this
+project and made its final edits.
+
+Hackbook contains or uses the work of these projects. The licence texts are
+in the folder licenses.
+
+IN THIS REPOSITORY
+
+kernel/patches
+    Changes to Linux from Aurora Silicon, which continues the work of Asahi
+    Linux. github.com/aurora-silicon/linux, commit 1ce5def3908e.
+    GPL-2.0-only. The numbers of the display firmware of macOS 27.3 and the
+    rules of the trackpad follow the drivers in github.com/aurora-silicon/Glass
+    (MIT, Glass-MIT.txt).
+
+kernel/firmware/avd-fw-v5-t2.bin
+    The program inside the video decoder, written by the Asahi Linux
+    Contributors (avd-fw). It is not Apple's. MIT, avd-fw-MIT.txt.
+
+tests/neural/program.py
+    Follows libane of omarchy-ane, Copyright 2026 Joshua Warren. MIT,
+    libane-MIT.txt.
+
+kernel/host/elf.h
+    From musl. MIT, musl-MIT.txt.
+
+loader/aura.patch, loader/start.z
+    Changes to Aura, the loader of Aurora Silicon, which comes from m1n1 by
+    Asahi Linux. github.com/aurora-silicon/aura, commit c4de841f0bb7.
+    start.z is its first stage as it was released (1.0.0b19, commit
+    3cc7ee1979009efa6c91c08b889b7c3a8cab3f3a), compressed. GPL-2.0-only for the
+    whole, Aura.txt and Aura-parts.txt.
+
+graphics/mesa.patch
+    Changes to Mesa from Aurora Silicon, commit 3cb8ea6edac2 of
+    github.com/aurora-silicon/mesa. MIT, Mesa-MIT.txt. Two new files start from
+    Mesa's own code for Android, Copyright 2025 Google LLC, MIT.
+
+speakers
+    The protection engine of speakerguardd by Aurora Silicon and a tool based
+    on aurora-audio-dsp by saku. MIT, speakerguardd-MIT.txt and
+    aurora-audio-dsp.txt. The crate own-speaker is ours, GPL-3.0-or-later.
+
+video
+    core/src/decoder is a changed copy of a part of cros-codecs 0.0.6, Copyright
+    The ChromiumOS Authors, and the program contains more of it. That part is
+    BSD-3-Clause, cros-codecs-BSD-3.txt. The program also has
+    SimpleC2Interface and the headers of Codec 2 and libbinder_ndk of the Android
+    Open Source Project, and interface.cpp follows its decoders. Apache-2.0.
+
+setup/art/GoogleSansFlex.ttf, docs/site/google-sans-flex.ttf
+    Google Sans Flex by Google, with the letters and axes we need. SIL Open
+    Font License 1.1, Google-Sans-Flex-OFL.txt.
+
+ONLY IN A BUILT SETUP
+
+Parts of Android from the public builds of the Android Open Source Project
+    Build 16373615 of aosp_cf_arm64_only_phone: the services for sound,
+    Bluetooth, USB, keys, memory and graphics that take the place of the ones
+    for the Googlebook's chips. Apache-2.0, Apache-2.0.txt. minigbm in it is
+    BSD-3-Clause, minigbm-BSD-3.txt.
+
+Reading the file system of the image
+    The build uses scripts of gbos-vm by Skylar Taylor-Barrick.
+    github.com/skylartaylor/gbos-vm, MIT, gbos-vm-MIT.txt.
+
+erofs-utils, LZ4, liblzma
+    Setup uses them to make the file system with our changes.
+    erofs-utils-MIT.txt, lz4.txt, liblzma-0BSD.txt.
+
+nolibc
+    Our small programs are built with it. MIT, nolibc-MIT.txt.
+
+Rust packages
+    See Rust-packages.txt.
+
+NOT PART OF HACKBOOK
+
+GooglebookOS belongs to Google, and the firmware and the settings of the
+speakers, the trackpad, the camera and the Wi-Fi chip belong to Apple. Setup
+gets the first from Google's server and the others from the macOS on the same
+Mac. Neither is in this repository or in Setup.
+
+Google, Googlebook, Android and Google Sans are trademarks of Google LLC. Apple,
+MacBook Air and macOS are trademarks of Apple Inc. HP is a trademark of
+HP Inc. Hackbook has no connection to any of them.

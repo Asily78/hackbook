@@ -1,0 +1,291 @@
+// Copyright 2023 The ChromiumOS Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+//! Stateless decoders.
+//!
+//! Stateless here refers to the backend API targeted by these decoders. The decoders themselves do
+//! hold the decoding state so the backend doesn't need to.
+//!
+//! The [`StatelessDecoder`] struct is the basis of all stateless decoders. It is created by
+//! combining a codec codec to a [backend](crate::backend), after which bitstream units can be
+//! submitted through the [`StatelessDecoder::decode`] method.
+
+pub mod av1;
+pub mod h264;
+pub mod vp9;
+
+use thiserror::Error;
+
+use crate::decoder::BlockingMode;
+use crate::decoder::DecodedHandle;
+use crate::decoder::DecoderEvent;
+use crate::decoder::ReadyFramesQueue;
+use crate::decoder::StreamInfo;
+use cros_codecs::Resolution;
+
+/// Error returned by `new_picture` methods of the backend, usually to indicate which kind of
+/// resource is needed before the picture can be successfully created.
+#[derive(Error, Debug)]
+pub enum NewPictureError {
+    /// Indicates that the backend needs one output buffer to be returned to the pool before it can
+    /// proceed.
+    #[error("need one output buffer to be returned before operation can proceed")]
+    OutOfOutputBuffers,
+    /// An unrecoverable backend error has occured.
+    #[error(transparent)]
+    BackendError(#[from] anyhow::Error),
+}
+
+pub type NewPictureResult<T> = Result<T, NewPictureError>;
+
+/// Error returned by stateless backend methods.
+#[derive(Error, Debug)]
+pub enum StatelessBackendError {
+    #[error(transparent)]
+    Other(#[from] anyhow::Error),
+}
+
+/// Result type returned by stateless backend methods.
+pub type StatelessBackendResult<T> = Result<T, StatelessBackendError>;
+
+/// Decoder implementations can use this struct to represent their decoding state.
+///
+/// `F` is a type containing the parsed stream format, that the decoder will use for format
+/// negotiation with the client.
+#[derive(Clone, Default)]
+enum DecodingState<F> {
+    /// Decoder will ignore all input until format and resolution information passes by.
+    #[default]
+    AwaitingStreamInfo,
+    /// Decoder is stopped until the client has confirmed the output format.
+    AwaitingFormat(F),
+    /// Decoder is currently decoding input.
+    Decoding,
+    /// Decoder has been reset after a flush, and can resume with the current parameters after
+    /// seeing a key frame.
+    Reset,
+    // Decoder has recently seen a DRC frame and is flushing and waiting for all frames to be
+    // output before performing the DRC operation.
+    FlushingForDRC,
+}
+
+/// Error returned by the [`StatelessVideoDecoder::decode`] method.
+#[derive(Debug, Error)]
+pub enum DecodeError {
+    #[error("not enough output buffers available to continue, need {0} more")]
+    NotEnoughOutputBuffers(usize),
+    #[error("cannot accept more input until pending events are processed")]
+    CheckEvents,
+    #[error("error while parsing frame: {0}")]
+    ParseFrameError(String),
+    #[error(transparent)]
+    DecoderError(#[from] anyhow::Error),
+    #[error(transparent)]
+    BackendError(#[from] StatelessBackendError),
+}
+
+/// Convenience conversion for codecs that process a single frame per decode call.
+impl From<NewPictureError> for DecodeError {
+    fn from(err: NewPictureError) -> Self {
+        match err {
+            NewPictureError::OutOfOutputBuffers => DecodeError::NotEnoughOutputBuffers(1),
+            NewPictureError::BackendError(e) => {
+                DecodeError::BackendError(StatelessBackendError::Other(e))
+            }
+        }
+    }
+}
+
+/// Specifies the type of picture that a backend will create for a given codec.
+///
+/// The picture type is state that is preserved from the start of a given frame to its submission
+/// to the backend. Some codecs don't need it, in this case they can just set `Picture` to `()`.
+pub trait StatelessDecoderBackendPicture<Codec: StatelessCodec> {
+    /// Backend-specific type representing a frame being decoded. Useful for decoders that need
+    /// to render a frame in several steps and to preserve its state in between.
+    ///
+    /// Backends that don't use this can simply set it to `()`.
+    type Picture;
+}
+
+/// Common trait shared by all stateless video decoder backends, providing codec-independent
+/// methods.
+pub trait StatelessDecoderBackend {
+    /// The type that the backend returns as a result of a decode operation.
+    /// This will usually be some backend-specific type with a resource and a
+    /// resource pool so that said buffer can be reused for another decode
+    /// operation when it goes out of scope.
+    type Handle: DecodedHandle;
+
+    /// Returns the current decoding parameters, as parsed from the stream.
+    fn stream_info(&self) -> Option<&StreamInfo>;
+
+    // Resets the backend decoder to accommodate for a format change event.
+    fn reset_backend(&mut self) -> anyhow::Result<()>;
+}
+
+/// Stateless video decoder interface.
+///
+/// A stateless decoder differs from a stateful one in that its input and output queues are not
+/// operating independently: a new decode unit can only be processed if there is already an output
+/// resource available to receive its decoded content.
+///
+/// Therefore [`decode`] can refuse work if there is no output resource
+/// available at the time of calling, in which case the caller is responsible for calling
+/// [`decode`] again with the same parameters after processing at least one
+/// pending output frame and returning it to the decoder.
+///
+/// The `M` generic parameter is the type of the memory descriptor backing the output frames.
+///
+/// [`decode`]: StatelessVideoDecoder::decode
+pub trait StatelessVideoDecoder {
+    /// Type of the [`DecodedHandle`]s that decoded frames are returned into.
+    type Handle: DecodedHandle;
+
+    /// Attempts to decode `bitstream` if the current conditions allow it.
+    ///
+    /// This method will return [`DecodeError::CheckEvents`] if processing cannot take place until
+    /// pending events are handled. This could either be because a change of output format has
+    /// been detected that the client should acknowledge, or because there are no available output
+    /// resources and dequeueing and returning pending frames will fix that. After the cause has
+    /// been addressed, the client is responsible for calling this method again with the same data.
+    ///
+    /// The return value is the number of bytes in `bitstream` that have been processed. Usually
+    /// this will be equal to the length of `bitstream`, but some codecs may only do partial
+    /// processing if e.g. several units are sent at the same time. It is the responsibility of the
+    /// caller to check that all submitted input has been processed, and to resubmit the
+    /// unprocessed part if it hasn't. See the documentation of each codec for their expectations.
+    fn decode(
+        &mut self,
+        timestamp: u64,
+        bitstream: &[u8],
+        alloc_cb: &mut dyn FnMut() -> Option<<Self::Handle as DecodedHandle>::Frame>,
+    ) -> Result<usize, DecodeError>;
+
+    /// Flush the decoder i.e. finish processing all pending decode requests and make sure the
+    /// resulting frames are ready to be retrieved via [`next_event`].
+    ///
+    /// Note that after flushing, a key frame must be submitted before decoding can resume.
+    ///
+    /// [`next_event`]: StatelessVideoDecoder::next_event
+    fn flush(&mut self) -> Result<(), DecodeError>;
+
+    fn stream_info(&self) -> Option<&StreamInfo>;
+
+    /// Returns the next event, if there is any pending.
+    fn next_event(&mut self) -> Option<DecoderEvent<Self::Handle>>;
+}
+
+pub trait StatelessCodec {
+    /// Type providing current format information for the codec: resolution, color format, etc.
+    ///
+    /// For H.264 this would be the Sps, for VP8 or VP9 the frame header.
+    type FormatInfo;
+    /// State that needs to be kept during a decoding operation, typed by backend.
+    type DecoderState<H: DecodedHandle, P>;
+}
+
+/// A struct that serves as a basis to implement a stateless decoder.
+///
+/// A stateless decoder is defined by three generic parameters:
+///
+/// * A codec, represented by a type that implements [`StatelessCodec`]. This type defines the
+/// codec-specific decoder state and other codec properties.
+/// * A backend, i.e. an interface to talk to the hardware that accelerates decoding. An example is
+/// the VAAPI backend that uses VAAPI for acceleration. The backend will typically itself be typed
+/// against a memory decriptor, defining how memory is provided for decoded frames.
+///
+/// So for instance, a decoder for the H264 codec, using VAAPI for acceleration with self-managed
+/// memory, will have the following type:
+///
+/// ```text
+/// let decoder: StatelessDecoder<H264, VaapiBackend<()>>;
+/// ```
+///
+/// This struct just manages the high-level decoder state as well as the queue of decoded frames.
+/// All the rest is left to codec-specific code.
+pub struct StatelessDecoder<C, B>
+where
+    C: StatelessCodec,
+    B: StatelessDecoderBackend + StatelessDecoderBackendPicture<C>,
+{
+    /// The current coded resolution
+    coded_resolution: Resolution,
+
+    /// Whether the decoder should block on decode operations.
+    blocking_mode: BlockingMode,
+
+    ready_queue: ReadyFramesQueue<B::Handle>,
+
+    decoding_state: DecodingState<C::FormatInfo>,
+
+    /// The backend used for hardware acceleration.
+    pub(crate) backend: B,
+
+    /// Codec-specific state.
+    codec: C::DecoderState<B::Handle, B::Picture>,
+}
+
+impl<C, B> StatelessDecoder<C, B>
+where
+    C: StatelessCodec,
+    B: StatelessDecoderBackend + StatelessDecoderBackendPicture<C>,
+    C::DecoderState<B::Handle, B::Picture>: Default,
+{
+    pub fn new(backend: B, blocking_mode: BlockingMode) -> Self {
+        Self {
+            backend,
+            blocking_mode,
+            coded_resolution: Default::default(),
+            decoding_state: Default::default(),
+            ready_queue: ReadyFramesQueue::new(),
+            codec: Default::default(),
+        }
+    }
+
+    /// Switch the decoder into `AwaitingFormat` state, making it refuse any input until the
+    /// `FormatChanged` event is processed.
+    fn await_format_change(&mut self, format_info: C::FormatInfo) {
+        self.decoding_state = DecodingState::AwaitingFormat(format_info);
+    }
+
+    // If the decoder is in a flushing state, the decoder will wait until the ready_queue is
+    // empty. Once the ready_queue is empty, the decoder will reset the backend.
+    fn wait_for_drc_flush(&mut self) -> Result<(), DecodeError> {
+        if matches!(self.decoding_state, DecodingState::FlushingForDRC) {
+            if self.ready_queue.queue.is_empty() {
+                // We can start the DRC operation since the ready queue is empty.
+                self.backend.reset_backend()?;
+                self.decoding_state = DecodingState::Reset;
+            } else {
+                // Since the ready queue is not empty yet, we can't start the DRC.
+                // Clear the awaiting format event as we cannot process this yet.
+                return Err(DecodeError::CheckEvents);
+            }
+        }
+        Ok(())
+    }
+
+    /// Returns the next pending event, if any, using `on_format_changed` as the format change
+    /// callback of the [`StatelessDecoderFormatNegotiator`] if there is a resolution change event
+    /// pending.
+    fn query_next_event<F>(&mut self, on_format_changed: F) -> Option<DecoderEvent<B::Handle>>
+    where
+        Self: StatelessVideoDecoder<Handle = B::Handle>,
+        C::FormatInfo: Clone,
+        F: Fn(&mut Self, &C::FormatInfo) + 'static,
+    {
+        // The next event is either the next frame, or, if we are awaiting negotiation, the format
+        // change event that will allow us to keep going.
+        self.ready_queue.next().map(DecoderEvent::FrameReady).or_else(|| {
+            if let DecodingState::AwaitingFormat(format_info) = self.decoding_state.clone() {
+                on_format_changed(self, &format_info);
+                self.decoding_state = DecodingState::Reset;
+                Some(DecoderEvent::FormatChanged)
+            } else {
+                None
+            }
+        })
+    }
+}

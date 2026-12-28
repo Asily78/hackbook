@@ -1,0 +1,16 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Test only: tap NAME [move DX DY | click]... with a relative mouse, small steps"""
+import json,os,socket,sys,time
+os.chdir(os.path.dirname(os.path.abspath(__file__))+"/../work/t"); q=socket.socket(socket.AF_UNIX); q.connect(sys.argv[1]+".qmp"); f=q.makefile("rw")
+def do(c,**a):
+    f.write(json.dumps({"execute":c,"arguments":a} if a else {"execute":c})+"\n"); f.flush()
+    while "return" not in (r:=json.loads(f.readline())) and "error" not in r: pass
+f.readline(); do("qmp_capabilities"); v=sys.argv[2:]
+while v:
+    if v.pop(0)=="click":
+        for d in (True,False): do("input-send-event",events=[{"type":"btn","data":{"button":"left","down":d}}]); time.sleep(.12)
+        continue
+    x,y=int(v.pop(0)),int(v.pop(0)); n=max(abs(x),abs(y))//8 or 1; a=b=0
+    for i in range(1,n+1):
+        X,Y=round(x*i/n),round(y*i/n); do("input-send-event",events=[{"type":"rel","data":{"axis":"x","value":X-a}},{"type":"rel","data":{"axis":"y","value":Y-b}}]); a,b=X,Y; time.sleep(.012)

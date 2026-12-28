@@ -1,0 +1,941 @@
+HID: apple, magicmouse: keyboard and trackpad of the MacBook Air (M5) for Android
+---
+diff --git a/drivers/hid/hid-apple.c b/drivers/hid/hid-apple.c
+--- a/drivers/hid/hid-apple.c
++++ b/drivers/hid/hid-apple.c
+@@ -120,6 +120,7 @@
+ };
+ 
+ struct apple_sc {
++	bool light_key[2];
+ 	struct hid_device *hdev;
+ 	unsigned long quirks;
+ 	unsigned int fn_on;
+@@ -639,6 +640,16 @@
+ 		}
+ 	}
+ 
++	/* Option with the brightness keys: the light under the keys */
++	if (internal && (code == KEY_BRIGHTNESSDOWN || code == KEY_BRIGHTNESSUP)) {
++		int up = code == KEY_BRIGHTNESSUP;
++
++		if (value == 1)
++			asc->light_key[up] = test_bit(KEY_LEFTALT, asc->pressed_keys) || test_bit(KEY_RIGHTALT, asc->pressed_keys);
++		if (asc->light_key[up])
++			code = up ? KEY_KBDILLUMUP : KEY_KBDILLUMDOWN;
++	}
++
+ 	if (usage->code != code) {
+ 		input_event_with_scancode(input, usage->type, code, usage->hid, value);
+ 
+diff --git a/drivers/hid/hid-magicmouse.c b/drivers/hid/hid-magicmouse.c
+--- a/drivers/hid/hid-magicmouse.c
++++ b/drivers/hid/hid-magicmouse.c
+@@ -436,10 +436,17 @@
+  * @battery_timer: Timer for obtaining battery level information.
+  * @input_ops: Input ops based on device type.
+  */
++#include "trackpad-pad.h"
++
++static bool own_pad = true;
++module_param(own_pad, bool, 0444);
++MODULE_PARM_DESC(own_pad, "An ordinary touchpad for Android");
++
+ struct magicmouse_sc {
+ 	struct input_dev *input;
+ 	unsigned long quirks;
+ 	bool query_dimensions;
++	struct own_pad *own;
+ 	bool mtp_tp26;
+ 	bool tp26_button;
+ 	bool mtp_c1fe;
+@@ -567,6 +574,13 @@
+ 		if (ret)
+ 			goto err_dimensions;
+ 
++		if (msc->own) {
++			msc->own->pad.minX = dim.min_x;
++			msc->own->pad.maxX = dim.max_x;
++			msc->own->pad.minY = dim.min_y;
++			msc->own->pad.maxY = dim.max_y;
++		}
++
+ 		/* finger position */
+ 		input_set_abs_params(input, ABS_MT_POSITION_X,
+ 				     dim.min_x, dim.max_x, 0, 0);
+@@ -1409,6 +1423,63 @@
+ 	 * frame, so the core would only warn that the data is too short.
+ 	 */
+ 	return -1;
++}
++
++/* Android's gesture code expects a pressure from 0 to 255, where a finger has about 30 to 100 and a palm more than 200 */
++static int own_pressure(const u8 *data, int size, u8 id)
++{
++	int i, major = 0;
++
++	for (i = 0; i < data[22] && 38 + 30 * (i + 1) <= size; i++)
++		if (data[38 + 30 * i] == id)
++			major = max(major, Pad16(data + 38 + 30 * i + 18));
++	return major ? 40 + min(major, 1000) * 60 / 1000 : 60;
++}
++
++static int own_frame(struct magicmouse_sc *msc, const u8 *data, int size)
++{
++	struct own_pad *own = msc->own;
++	struct input_dev *input = msc->input;
++	struct magicmouse_haptic_contact contacts[PAD_SLOTS];
++	struct magicmouse_force_sample force = {};
++	unsigned int n = 0;
++	u64 us = ktime_get_ns() / NSEC_PER_USEC, typed = atomic64_read(&own_typed);
++	u8 out[PAD_REPORT];
++	CLICK_EVENT event;
++	int s;
++
++	if (atomic_xchg(&msc->mtp_palm_reset, 0))
++		PadForget(&own->pad);
++	if (typed != own->typed) {
++		own->typed = typed;
++		PadTyped(&own->pad, typed);
++	}
++	if (size > 0 && data[0] == MTP_REPORT_ID && size >= 39 && (size - 39) % 30 == 0)
++		data++, size--;
++	if (PadFrame(&own->pad, &own->none, data, size, us / 1000, us / 100, out, &event) == PAD_BAD)
++		return 0;
++	for (s = 0; s < PAD_SLOTS; s++) {
++		PAD_SLOT *t = &own->pad.slot[s];
++		bool show = t->used && (!t->palm || own->shown[s]);	/* A palm that never looked like a finger stays unknown */
++
++		input_mt_slot(input, s);
++		input_mt_report_slot_state(input, MT_TOOL_FINGER, show);
++		own->shown[s] = show;
++		if (!show)
++			continue;
++		input_report_abs(input, ABS_MT_POSITION_X, t->x);
++		input_report_abs(input, ABS_MT_POSITION_Y, -t->y);
++		input_report_abs(input, ABS_MT_PRESSURE, t->palm ? 255 : own_pressure(data, size, t->id));
++		if (!t->palm) {
++			magicmouse_force_sample_add(&force, t->force);
++			magicmouse_haptic_push_contact(contacts, &n, s, t->x, -t->y, t->force);
++		}
++	}
++	input_mt_sync_frame(input);
++	magicmouse_haptic_note_motion(msc, contacts, n);
++	input_report_key(input, BTN_LEFT, magicmouse_haptic_click(msc, &force, own->pad.pressed));
++	input_sync(input);
++	return 1;
+ }
+ 
+ static int magicmouse_raw_event_mtp(struct hid_device *hdev,
+@@ -1426,6 +1497,9 @@
+ 	size_t hdr_sz = sizeof(struct tp_header);
+ 	const size_t touch_sz = sizeof(struct tp_finger);
+ 	u8 map_contacs[MAX_CONTACTS];
++
++	if (msc->own)
++		return own_frame(msc, data, size);
+ 
+ 	if (magicmouse_tp26_frame(data, size))
+ 		return magicmouse_raw_event_tp26(hdev, data, size);
+@@ -2029,7 +2103,20 @@
+ 		__clear_bit(ABS_TOOL_WIDTH, input->absbit);
+ 	}
+ 
+-	error = input_mt_init_slots(input, MAX_CONTACTS, mt_flags);
++	if (msc->own) {
++		static const u8 gone[] = {ABS_MT_TOUCH_MAJOR, ABS_MT_TOUCH_MINOR, ABS_MT_WIDTH_MAJOR, ABS_MT_WIDTH_MINOR,
++					  ABS_MT_ORIENTATION, ABS_MT_TOOL_TYPE};
++
++		for (int i = 0; i < ARRAY_SIZE(gone); i++)
++			__clear_bit(gone[i], input->absbit);
++		__clear_bit(INPUT_PROP_PRESSUREPAD, input->propbit);
++		__set_bit(INPUT_PROP_BUTTONPAD, input->propbit);
++		input_set_abs_params(input, ABS_MT_PRESSURE, 0, 255, 0, 0);
++		input_abs_set_res(input, ABS_MT_PRESSURE, 0);
++		mt_flags &= ~INPUT_MT_TOTAL_FORCE;
++	}
++
++	error = input_mt_init_slots(input, msc->own ? PAD_SLOTS : MAX_CONTACTS, mt_flags);
+ 	if (error)
+ 		return error;
+ 
+@@ -3419,6 +3506,15 @@
+ 
+ 		msc->input_ops.raw_event = magicmouse_raw_event_dockchannel;
+ 		msc->input_ops.setup_input = magicmouse_setup_input_mtp;
++		if (own_pad && !msc->mtp_tp26 && !msc->mtp_c1fe) {
++			msc->own = devm_kzalloc(&hdev->dev, sizeof(*msc->own), GFP_KERNEL);
++			if (!msc->own)
++				return -ENOMEM;
++			PadDefaults(&msc->own->pad);
++			msc->own->pad.palms = 1;
++			msc->own->pad.delay = 300;	/* Milliseconds */
++			msc->own->pad.edge = 10;
++		}
+ 	} else if (id->bus == BUS_SPI) {
+ 		msc->input_ops.raw_event = magicmouse_raw_event_spi;
+ 		msc->input_ops.setup_input = magicmouse_setup_input_spi;
+@@ -3762,8 +3858,28 @@
+ 	.reset_resume = magicmouse_reset_resume,
+ #endif
+ };
+-module_hid_driver(magicmouse_driver);
++
++static int __init own_init(void)
++{
++	int ret = input_register_handler(&own_keys);
+ 
++	if (ret)
++		return ret;
++	ret = hid_register_driver(&magicmouse_driver);
++	if (ret)
++		input_unregister_handler(&own_keys);
++	return ret;
++}
++
++static void __exit own_exit(void)
++{
++	hid_unregister_driver(&magicmouse_driver);
++	input_unregister_handler(&own_keys);
++}
++module_init(own_init);
++module_exit(own_exit);
++
++
+ MODULE_DESCRIPTION("Apple \"Magic\" Wireless Mouse driver");
+ MODULE_LICENSE("GPL");
+ 
+diff --git a/drivers/hid/trackpad-click.h b/drivers/hid/trackpad-click.h
+new file mode 100644
+--- /dev/null
++++ b/drivers/hid/trackpad-click.h
+@@ -0,0 +1,228 @@
++// SPDX-License-Identifier: MIT
++// The trackpad does not move. It measures force; this decides when that is a click and which
++// tap the motor under it gives. A finger that moves, or several at once, has to press harder,
++// so scrolling does not click. The numbers were tuned by the Aurora project on real Macs.
++#pragma once
++#include <linux/types.h>
++#include <linux/string.h>
++
++#define CLICK_FINGERS 5
++enum { MOTOR_MODE = 0x21, MOTOR_PRESS = 0x22, MOTOR_RELEASE = 0x23, MOTOR_PLAY = 0x53 };
++typedef enum { CLICK_NONE, CLICK_PRESS, CLICK_RELEASE, CLICK_DEEP, CLICK_DEEP_END } CLICK_EVENT;
++
++typedef struct { uint8_t slot; int16_t x, y; uint16_t force; } CLICK_FINGER;
++typedef struct { uint8_t size, data[63]; } CLICK_WAVE;
++
++typedef struct {
++    uint8_t strength, weight, quiet, deep;     // settings: 0..100, light 1 to firm 3, softer tap, second stage
++    uint8_t host;                              // the motor waits for this driver
++    uint8_t down, deeper, together;            // together: two fingers did it, neither alone
++    uint8_t count, known;                      // fingers in the last frame, and their slots as bits
++    uint32_t one, two;                         // smoothed force of the strongest, and of the strongest two
++    uint32_t moving, peak, gesture;            // extra force needed, in thousandths
++    uint64_t last, fade, hold;
++    struct { int16_t x, y, startX, startY; } at[CLICK_FINGERS];
++    CLICK_WAVE press, release;                 // what the motor reported about itself
++    uint32_t clicks, deepClicks;
++} CLICK;
++
++static uint32_t ClickRoot(uint32_t v)
++{
++    uint32_t r = 0;
++    for (uint32_t b = 1u << 15; b; b >>= 1)
++        if ((r + b) * (r + b) <= v)
++            r += b;
++    return r;
++}
++
++// Distance in hundredths of a millimetre; perMm: sensor units in one millimetre
++static uint32_t ClickFar(int dx, int dy, uint32_t perMmX, uint32_t perMmY)
++{
++    uint32_t x = (uint32_t)(dx < 0 ? -dx : dx) * 100 / perMmX, y = (uint32_t)(dy < 0 ? -dy : dy) * 100 / perMmY;
++    x = x > 20000 ? 20000 : x;
++    y = y > 20000 ? 20000 : y;
++    return ClickRoot(x * x + y * y);
++}
++
++static void ClickForget(CLICK *k)
++{
++    k->down = k->deeper = k->together = k->count = k->known = 0;
++    k->one = k->two = k->moving = k->peak = k->gesture = 0;
++    k->last = k->fade = k->hold = 0;
++}
++
++// Returns the extra force in thousandths; *still: strongest finger that rests
++static uint32_t ClickMotion(CLICK *k, const CLICK_FINGER *f, uint32_t n, uint32_t perMmX, uint32_t perMmY, uint64_t ms, uint32_t *still)
++{
++    uint64_t before = k->last, dt = before && ms > before && ms - before <= 100 ? ms - before : 0;
++    uint32_t fastest = 0, swiping = 0, want = 0, extra;
++    uint8_t known = 0;
++    k->last = ms;
++    *still = 0;
++    if (!n) {
++        k->moving = k->peak = k->gesture = 0;
++        k->fade = k->hold = 0;
++        k->count = k->known = 0;
++        return 0;
++    }
++    int ended = k->count > 1 && n < 2, restart = ended || (k->count < 2 && n > 1 && ms >= k->hold);
++    if (restart) {
++        k->moving = k->peak = 0;
++        k->fade = 0;
++    }
++    if (ended) {
++        k->gesture = 0;
++        k->hold = 0;
++    }
++    for (uint32_t i = 0; i < n; i++) {
++        uint32_t s = f[i].slot, speed = 0, far = 0, old = k->known >> s & 1;
++        if (!old || restart) {
++            k->at[s].startX = f[i].x;
++            k->at[s].startY = f[i].y;
++        } else {
++            far = ClickFar(f[i].x - k->at[s].startX, f[i].y - k->at[s].startY, perMmX, perMmY);
++        }
++        if (old && dt) // hundredths of a millimetre per millisecond are 10 mm/s
++            speed = (uint32_t)(ClickFar(f[i].x - k->at[s].x, f[i].y - k->at[s].y, perMmX, perMmY) * 10ull / dt);
++        k->at[s].x = f[i].x;
++        k->at[s].y = f[i].y;
++        known |= (uint8_t)(1u << s);
++        if (far >= 200 && speed > fastest)
++            fastest = speed;
++        if (far >= 250 && speed >= 8)
++            swiping++;
++        if (far < 250 && speed < 15 && f[i].force > *still)
++            *still = f[i].force;
++    }
++    k->known = known;
++    k->count = (uint8_t)n;
++
++    if (fastest > 15) // up to 2.5 times the force at 100 mm/s
++        want = (((fastest > 100 ? 100 : fastest) - 15) * 1500 + 42) / 85;
++    if (want < k->moving) { // after a stop the extra fades within 50 ms
++        if (!k->fade) {
++            k->fade = before ? before : ms;
++            k->peak = k->moving;
++        }
++        uint64_t since = ms > k->fade ? ms - k->fade : 0;
++        k->moving = since >= 50 ? 0 : (uint32_t)(k->peak * (50 - since) / 50);
++    }
++    if (want >= k->moving) {
++        k->moving = k->peak = want;
++        k->fade = 0;
++    }
++    if (swiping > 1) {
++        extra = 2500 + (swiping - 2) * 500;
++        extra = extra > 4000 ? 4000 : extra;
++        if (extra > k->gesture)
++            k->gesture = extra;
++        k->hold = ms + 150;
++    } else if (ms >= k->hold) {
++        k->gesture = 0;
++        k->hold = 0;
++    }
++    extra = n < 3 ? 0 : (n - 2) * 500;
++    extra = extra > 2000 ? 2000 : extra;
++    extra = k->moving > extra ? k->moving : extra;
++    return k->gesture > extra ? k->gesture : extra;
++}
++
++static CLICK_EVENT ClickFrame(CLICK *k, const CLICK_FINGER *f, uint32_t n, uint32_t perMmX, uint32_t perMmY, uint64_t ms)
++{
++    // Force for light, medium and firm: press, release, second stage and its end
++    static const uint16_t limits[3][4] = {{102, 64, 425, 298}, {120, 75, 500, 350}, {156, 98, 650, 455}};
++    const uint16_t *limit = limits[k->weight - 1];
++    uint32_t still, first = 0, second = 0, press = limit[0], both;
++    uint32_t extra = ClickMotion(k, f, n, perMmX, perMmY, ms, &still);
++    for (uint32_t i = 0; i < n; i++) {
++        if (f[i].force >= first) {
++            second = first;
++            first = f[i].force;
++        } else if (f[i].force > second) {
++            second = f[i].force;
++        }
++    }
++    k->one = n ? (k->one + 3 * first + 2) / 4 : 0;
++    k->two = n ? (k->two + 3 * (first + second) + 2) / 4 : 0;
++
++    if (!k->down) {
++        if (still < press)
++            press = (press * (1000 + extra) + 500) / 1000;
++        both = (press * 3 + 1) / 2;
++        if (both < 2u * limit[1] + 1)
++            both = 2u * limit[1] + 1;
++        if (!n || (k->one < press && (n < 2 || k->two < both)))
++            return CLICK_NONE;
++        k->together = k->one < press;
++        k->down = 1;
++        return CLICK_PRESS;
++    }
++    if (k->one <= limit[1] && (!k->together || k->two <= (limit[1] * 3u + 1) / 2)) {
++        k->down = k->deeper = k->together = 0;
++        if (k->two > first + second)
++            k->two = first + second;
++        return CLICK_RELEASE;
++    }
++    if (k->together)
++        return CLICK_NONE;
++    if (!k->deeper && k->deep && k->one >= limit[2]) {
++        k->deeper = 1;
++        return CLICK_DEEP;
++    }
++    if (k->deeper && (!k->deep || k->one <= limit[3])) {
++        k->deeper = 0;
++        return CLICK_DEEP_END;
++    }
++    return CLICK_NONE;
++}
++
++// The report that makes the motor tap: number, one byte, strength, softness, then tones of 5 bytes
++// with their loudness in the second byte. Returns its size, 0 for silence.
++static uint32_t ClickTap(const CLICK *k, CLICK_EVENT e, uint32_t strength, uint8_t out[64])
++{
++    // Used until the motor has told its own, and always for the second stage
++    static const CLICK_WAVE press = {18, {1, 0x28, 0x90, 3, 2, 0x22, 0x48, 0x49, 1, 4, 0x60, 0x17, 0x2D, 3, 2, 0x18, 0x32, 0x1E}};
++    static const CLICK_WAVE release = {3, {1, 0x16, 0x90}};
++    static const CLICK_WAVE deep = {13, {1, 0x28, 0x90, 1, 7, 0x18, 0x18, 0x4F, 2, 2, 0x60, 0x0C, 0x25}};
++    int up = e == CLICK_RELEASE || e == CLICK_DEEP_END;
++    const CLICK_WAVE *own = up ? &k->release : &k->press, *base = own->size ? own : up ? &release : &press;
++    const CLICK_WAVE *wave = e == CLICK_DEEP ? &deep : base;
++    uint32_t power = base->data[1], level;
++    if (e == CLICK_NONE || !strength || !power)
++        return 0;
++    strength = strength > 100 ? 100 : strength;
++    if (e == CLICK_DEEP) {
++        power = (power * 11 + 4) / 8;
++        power = power > 255 ? 255 : power;
++    }
++    // 50 is what macOS does; the ends are 0.35 and 1.65 times that
++    level = strength <= 50 ? 35 + ((strength - 1) * 65 + 24) / 49 : 100 + ((strength - 50) * 65 + 25) / 50;
++    power = (power * (k->weight == 1 ? 85 : k->weight == 2 ? 100 : up ? 120 : 130) * level + 5000) / 10000;
++    if (k->quiet)
++        power = (power * 55 + 50) / 100;
++    out[0] = MOTOR_PLAY;
++    memcpy(out + 1, wave->data, wave->size);
++    out[2] = (uint8_t)(power < 1 ? 1 : power > 255 ? 255 : power);
++    out[3] = base->data[2];
++    if (wave->size % 5 == 3)
++        for (uint32_t i = 5; i < 1u + wave->size; i += 5) {
++            uint32_t loud = out[i];
++            if (k->quiet || (k->weight == 1 && e == CLICK_PRESS))
++                loud = 0;
++            else if (k->weight == 1 && e == CLICK_DEEP)
++                loud /= 2;
++            else if (k->weight == 3 && loud)
++                loud = up ? (loud * 6 + 2) / 5 : (loud * 13 + 5) / 10;
++            out[i] = (uint8_t)(loud > 255 ? 255 : loud);
++        }
++    return 1u + wave->size;
++}
++
++static void ClickLearn(CLICK *k, uint8_t report, const uint8_t *data, uint32_t size)
++{
++    CLICK_WAVE *w = report == MOTOR_PRESS ? &k->press : &k->release;
++    if (size < 3 || size > sizeof(w->data) || !data[1])
++        return;
++    memcpy(w->data, data, size);
++    w->size = (uint8_t)size;
++}
+diff --git a/drivers/hid/trackpad-pad.h b/drivers/hid/trackpad-pad.h
+new file mode 100644
+--- /dev/null
++++ b/drivers/hid/trackpad-pad.h
+@@ -0,0 +1,74 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++/*
++ * The trackpad of the MacBook. trackpad-touch.h decides which contact is which, what is a palm
++ * and what is typing. Android then gets an ordinary touchpad: a button, five fingers, a pressure in the usual range.
++ * It took the trackpad for one that leaves clicks to Android and read its contact sizes as those of a palm.
++ */
++#pragma GCC diagnostic ignored "-Wunused-function"
++#pragma GCC diagnostic ignored "-Wunused-const-variable"
++#define INT64_MAX S64_MAX
++#include "trackpad-touch.h"
++
++struct own_pad {
++	PAD pad;
++	CLICK none;		/* The motor has its own code in this driver */
++	u8 shown[PAD_SLOTS];	/* Contacts Android knows */
++	u64 typed;
++};
++
++static atomic64_t own_typed;	/* When a key went down, in ms */
++
++static void own_key(struct input_handle *handle, unsigned int type, unsigned int code, int value)
++{
++	static const u8 quiet[] = {KEY_LEFTCTRL, KEY_LEFTSHIFT, KEY_RIGHTSHIFT, KEY_LEFTALT, KEY_RIGHTCTRL, KEY_RIGHTALT, KEY_LEFTMETA, KEY_RIGHTMETA};
++
++	if (type == EV_KEY && value == 1 && code < BTN_MISC && !memchr(quiet, code, code < 256 ? sizeof(quiet) : 0))
++		atomic64_set(&own_typed, ktime_get_ns() / NSEC_PER_MSEC);
++}
++
++static bool own_key_match(struct input_handler *handler, struct input_dev *dev)
++{
++	return dev->id.bustype == BUS_HOST && test_bit(KEY_SPACE, dev->keybit);
++}
++
++static int own_key_connect(struct input_handler *handler, struct input_dev *dev, const struct input_device_id *id)
++{
++	struct input_handle *handle = kzalloc(sizeof(*handle), GFP_KERNEL);
++	int ret;
++
++	if (!handle)
++		return -ENOMEM;
++	handle->dev = dev;
++	handle->handler = handler;
++	handle->name = "trackpad";
++	ret = input_register_handle(handle);
++	if (!ret) {
++		ret = input_open_device(handle);
++		if (!ret)
++			return 0;
++		input_unregister_handle(handle);
++	}
++	kfree(handle);
++	return ret;
++}
++
++static void own_key_disconnect(struct input_handle *handle)
++{
++	input_close_device(handle);
++	input_unregister_handle(handle);
++	kfree(handle);
++}
++
++static const struct input_device_id own_key_ids[] = {
++	{ .flags = INPUT_DEVICE_ID_MATCH_EVBIT, .evbit = { BIT_MASK(EV_KEY) } },
++	{ }
++};
++
++static struct input_handler own_keys = {
++	.event = own_key,
++	.match = own_key_match,
++	.connect = own_key_connect,
++	.disconnect = own_key_disconnect,
++	.name = "trackpad",
++	.id_table = own_key_ids,
++};
+diff --git a/drivers/hid/trackpad-touch.h b/drivers/hid/trackpad-touch.h
+new file mode 100644
+--- /dev/null
++++ b/drivers/hid/trackpad-touch.h
+@@ -0,0 +1,417 @@
++// SPDX-License-Identifier: MIT
++// From Apple's trackpad frames to a precision touchpad: which finger is which, what is
++// a palm, what is a tap. A frame is 38 bytes and 30 per finger. The field positions were found
++// by the Asahi Linux project; the limits for palms were tuned by the Aurora project.
++#pragma once
++#include "trackpad-click.h"
++
++#define PAD_SLOTS 5
++#define PAD_REPORT 50
++#define PAD_TAP_TIME 2200 // tenths of a millisecond
++#define PAD_TAP_FAR 250   // sensor units
++enum { PAD_BAD, PAD_SEND, PAD_TAP }; // tap: send the report, then once more with the button up
++enum { PAD_IS_PALM = 1, PAD_LOOKS_LIKE_HAND = 2, PAD_IS_FINGER = 4 };
++enum { PAD_SIZE = 0xD9, PAD_CAPS = 2, PAD_CERT, PAD_MODE, PAD_SELECT, PAD_WEIGHT, PAD_STRENGTH = 0x41, PAD_WAVES, PAD_TRIGGER };
++
++typedef struct {
++    uint8_t used, seen, palm, id;
++    int16_t x, y;
++    uint16_t force;
++} PAD_SLOT;
++
++typedef struct {
++    uint8_t tap, palms, edge; // settings; edge: percent of the width on each side
++    uint16_t delay;           // no new touches this many ms after a key
++    uint8_t mode, surface, button;
++    uint32_t wide, high;      // hundredths of a millimetre
++    int16_t minX, minY, maxX, maxY;
++
++    PAD_SLOT slot[PAD_SLOTS];
++    struct { uint8_t id, what; uint64_t since; } known[16];
++    uint8_t knownCount;
++    uint8_t states;           // this trackpad tells the state of each finger
++    uint8_t nextId;
++    uint8_t tapping, before;  // before: fingers in the last frame
++    uint16_t tapAt;
++    int16_t tapX, tapY;
++    uint8_t pressed, typed;
++    uint64_t pressedAt;       // last frame with the button down
++    uint64_t typedAt;
++    uint32_t refused;
++} PAD;
++
++static int Pad16(const uint8_t *p) { return (int16_t)(p[0] | p[1] << 8); }
++static uint32_t Pad32(const uint8_t *p) { return p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
++static void PadPut(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
++
++static void PadDefaults(PAD *p)
++{
++    memset(p, 0, sizeof(*p));
++    p->surface = p->button = 1;
++    p->wide = 13000;
++    p->high = 8100;
++    p->minX = -5900;
++    p->maxX = 6500;
++    p->minY = -200;
++    p->maxY = 7400;
++}
++
++static void PadForget(PAD *p)
++{
++    memset(p->slot, 0, sizeof(p->slot));
++    p->knownCount = p->tapping = p->before = p->pressed = p->typed = 0;
++}
++
++static void PadTyped(PAD *p, uint64_t ms)
++{
++    p->typed = 1;
++    p->typedAt = ms;
++}
++
++// The answer to report 0xD9, without its number
++static int PadLearnSize(PAD *p, const uint8_t *d, uint32_t size)
++{
++    if (size < 16 || !Pad32(d) || !Pad32(d + 4) || Pad32(d) > 1000000 || Pad32(d + 4) > 1000000 || Pad16(d + 8) >= Pad16(d + 12) || Pad16(d + 10) >= Pad16(d + 14))
++        return 0;
++    p->wide = Pad32(d);
++    p->high = Pad32(d + 4);
++    p->minX = (int16_t)Pad16(d + 8);
++    p->minY = (int16_t)Pad16(d + 10);
++    p->maxX = (int16_t)Pad16(d + 12);
++    p->maxY = (int16_t)Pad16(d + 14);
++    return 1;
++}
++
++static int PadInside(int v, int low, int high) { return v < low ? low : v > high ? high : v; }
++static uint32_t PadScale(int v, int low, int high)
++{
++    return (uint32_t)((int64_t)(PadInside(v, low, high) - low) * 32767 / (high - low));
++}
++
++typedef struct { int x, y, force; uint8_t id, palm, taken; } PAD_POINT;
++
++// For a trackpad that does not number its fingers: the nearest pairs keep their number
++static void PadName(PAD *p, PAD_POINT *f, uint32_t n)
++{
++    uint8_t slotDone[PAD_SLOTS] = {0}, named[16] = {0};
++    for (;;) {
++        int64_t best = INT64_MAX;
++        uint32_t s0 = 0, f0 = 0;
++        for (uint32_t s = 0; s < PAD_SLOTS; s++)
++            for (uint32_t i = 0; p->slot[s].used && !slotDone[s] && i < n; i++) {
++                int64_t dx = f[i].x - p->slot[s].x, dy = f[i].y - p->slot[s].y;
++                if (!named[i] && dx * dx + dy * dy < best) {
++                    best = dx * dx + dy * dy;
++                    s0 = s;
++                    f0 = i;
++                }
++            }
++        if (best == INT64_MAX)
++            break;
++        slotDone[s0] = named[f0] = 1;
++        f[f0].id = p->slot[s0].id;
++    }
++    for (uint32_t i = 0; i < n; i++)
++        if (!named[i]) {
++            uint32_t s;
++            do {
++                f[i].id = p->nextId++;
++                for (s = 0; s < PAD_SLOTS && !(p->slot[s].used && p->slot[s].id == f[i].id); s++)
++                    ;
++            } while (s < PAD_SLOTS);
++        }
++}
++
++static int PadFrame(PAD *p, CLICK *k, const uint8_t *in, uint32_t size, uint64_t ms, uint16_t scan, uint8_t out[PAD_REPORT], CLICK_EVENT *event)
++{
++    PAD_POINT f[16];
++    const uint8_t *from[16];
++    struct { uint8_t id, what; uint64_t since; } now[16];
++    CLICK_FINGER press[PAD_SLOTS];
++    uint32_t n = 0, all, nowCount = 0, palms = 0, good = 0, fingers = 0, shown = 0;
++    int newPalm = 0, tap = 0, typing, margin = (p->maxX - p->minX) * p->edge / 100;
++    *event = CLICK_NONE;
++    if (size >= 39 && in[0] == 0x75 && (size - 39) % 30 == 0) { // the number of the report
++        in++;
++        size--;
++    }
++    if (size < 38 || (size - 38) % 30 || in[22] > 16 || 38u + 30u * in[22] > size)
++        return PAD_BAD;
++    if (in[23] & 1)
++        p->pressedAt = ms;
++    // A finger gets flat and wide while it presses, and a little before. That does not make it a palm.
++    int flat = p->pressedAt && ms - p->pressedAt < 200;
++    typing = p->typed && p->palms && ms >= p->typedAt && ms - p->typedAt < p->delay;
++    for (uint32_t i = 0; i < in[22]; i++)
++        if (in[38 + 30 * i + 1] >= 1 && in[38 + 30 * i + 1] <= 7)
++            p->states = 1;
++
++    // State: 0 none, 1 starts, 2 hovers, 3 lands, 4 touches, 5 lifts, 6 lingers, 7 gone
++    for (uint32_t i = 0; i < in[22]; i++) {
++        const uint8_t *r = in + 38 + 30 * i;
++        if (p->states && (r[1] == 0 || r[1] == 7))
++            continue;
++        from[n] = r;
++        f[n++] = (PAD_POINT){Pad16(r + 4), Pad16(r + 6), Pad16(r + 26), r[0], 0, 0};
++    }
++    if (!p->states) {
++        uint32_t touching = 0;
++        for (uint32_t i = 0; i < n; i++)
++            if (Pad16(from[i] + 18) > 0) {
++                from[touching] = from[i];
++                f[touching++] = f[i];
++            }
++        n = touching;
++        PadName(p, f, n);
++    }
++    all = n;
++    n = 0; // from here on only the fingers that touch
++    for (uint32_t i = 0; i < all; i++) {
++        const uint8_t *r = from[i];
++        int down = Pad16(r + 18) > 0 && (!p->states || r[1] == 3 || r[1] == 4), what = 0, was = 0, old = 0;
++        uint64_t since = ms;
++        for (uint32_t j = 0; j < p->knownCount; j++)
++            if (p->known[j].id == f[i].id)
++                was = p->known[j].what, since = p->known[j].since;
++        old = was & PAD_IS_FINGER && (flat || ms - since > 250);
++        if (p->palms) {
++            int hand = !(old && flat) && ((r[2] >= 6 && r[2] <= 8) || r[2] == 12);
++            int more = old ? flat ? 4 : 3 : 2; // halves of the usual limit
++            int large = down && (Pad16(r + 12) > 1100 * more || Pad16(r + 18) > 500 * more || Pad16(r + 20) > 500 * more);
++            int edge = p->edge && (f[i].x < p->minX + margin || f[i].x > p->maxX - margin);
++            what = hand ? PAD_LOOKS_LIKE_HAND : 0;
++            if (was & PAD_IS_PALM || (hand && was & PAD_LOOKS_LIKE_HAND) || large || (down && typing && (!(was & PAD_IS_FINGER) || edge))) {
++                what |= PAD_IS_PALM;
++                p->refused += !(was & PAD_IS_PALM);
++            } else if (down) {
++                what |= PAD_IS_FINGER;
++            }
++        }
++        now[nowCount].id = f[i].id;
++        now[nowCount].since = since;
++        now[nowCount++].what = (uint8_t)what;
++        if (!down || !p->surface)
++            continue;
++        f[i].palm = what & PAD_IS_PALM;
++        palms += f[i].palm;
++        good += !f[i].palm;
++        f[n++] = f[i];
++    }
++    memcpy(p->known, now, sizeof(now[0]) * nowCount);
++    p->knownCount = (uint8_t)nowCount;
++
++    // Fingers keep their slot. New fingers come before new palms, and those leave two slots free.
++    for (uint32_t s = 0; s < PAD_SLOTS; s++) {
++        PAD_SLOT *t = &p->slot[s];
++        t->seen = 0;
++        for (uint32_t i = 0; t->used && !t->seen && i < n; i++)
++            if (!f[i].taken && f[i].id == t->id) {
++                newPalm |= f[i].palm && !t->palm;
++                f[i].taken = 1;
++                *t = (PAD_SLOT){1, 1, t->palm | f[i].palm, t->id, (int16_t)f[i].x, (int16_t)f[i].y, (uint16_t)(f[i].force > 0 ? f[i].force : 0)};
++                fingers++;
++            }
++    }
++    for (int palm = 0; palm < 2; palm++)
++        for (uint32_t i = 0; i < n; i++) {
++            uint32_t s = 0;
++            if (f[i].taken || f[i].palm != palm || (palm && fingers >= 3))
++                continue;
++            while (s < PAD_SLOTS && p->slot[s].used)
++                s++;
++            if (s == PAD_SLOTS)
++                break;
++            p->slot[s] = (PAD_SLOT){1, 1, f[i].palm, f[i].id, (int16_t)f[i].x, (int16_t)f[i].y, (uint16_t)(f[i].force > 0 ? f[i].force : 0)};
++            newPalm |= palm;
++            f[i].taken = 1;
++            fingers++;
++        }
++
++    memset(out, 0, PAD_REPORT);
++    out[0] = 1;
++    fingers = 0;
++    for (uint32_t s = 0; s < PAD_SLOTS; s++) {
++        PAD_SLOT *t = &p->slot[s];
++        uint8_t *c = out + 1 + 9 * s;
++        if (!t->used)
++            continue;
++        if (t->seen)
++            c[0] = t->palm ? 2 : 3; // touches; a real finger also has "confidence"
++        c[1] = (uint8_t)s;
++        PadPut(c + 5, PadScale(t->x, p->minX, p->maxX));
++        PadPut(c + 7, PadScale(p->maxY - PadInside(t->y, p->minY, p->maxY), 0, p->maxY - p->minY)); // Apple counts upwards
++        shown++;
++        if (t->seen && !t->palm)
++            press[fingers++] = (CLICK_FINGER){(uint8_t)s, t->x, t->y, t->force};
++        if (!t->seen)
++            memset(t, 0, sizeof(*t)); // this report lifted it
++    }
++    PadPut(out + 46, scan);
++    out[48] = (uint8_t)shown;
++
++    // A tap: one finger, short, hardly moved
++    if (!p->tap || (k->host ? k->down : in[23] & 1) || typing || newPalm || fingers > 1) {
++        p->tapping = 0;
++    } else if (fingers == 1 && !p->before) {
++        p->tapping = 1;
++        p->tapAt = scan;
++        p->tapX = press[0].x;
++        p->tapY = press[0].y;
++    } else if (p->tapping && (uint16_t)(scan - p->tapAt) > PAD_TAP_TIME) {
++        p->tapping = 0;
++    } else if (p->tapping && fingers == 1) {
++        int64_t dx = press[0].x - p->tapX, dy = press[0].y - p->tapY;
++        if (dx * dx + dy * dy > PAD_TAP_FAR * PAD_TAP_FAR)
++            p->tapping = 0;
++    } else if (!fingers) {
++        tap = p->tapping && p->before == 1;
++        p->tapping = 0;
++    }
++    p->before = (uint8_t)fingers;
++
++    // Without the motor in our hands the trackpad itself decides what a click is
++    if (!(in[23] & 1))
++        p->pressed = 0;
++    else if (!p->palms || !palms || good)
++        p->pressed = 1;
++    if (k->host) {
++        uint32_t perMmX = (uint32_t)(((uint64_t)(p->maxX - p->minX) * 100 + p->wide / 2) / p->wide);
++        uint32_t perMmY = (uint32_t)(((uint64_t)(p->maxY - p->minY) * 100 + p->high / 2) / p->high);
++        *event = ClickFrame(k, press, fingers, perMmX ? perMmX : 99, perMmY ? perMmY : 98, ms);
++    }
++    tap = tap && p->button;
++    out[49] = p->button && (tap || (k->host ? k->down : p->pressed));
++    return tap ? PAD_TAP : PAD_SEND;
++}
++
++// What the system reads about the touchpad. Usages and structure follow Microsoft's description of
++// a precision touchpad with a motor.
++static const uint8_t PadFinger[] = {
++    0x09, 0x22, 0xA1, 0x02, 0x05, 0x0D, 0x15, 0x00, 0x25, 0x01, 0x09, 0x47, 0x09, 0x42, // finger: confidence, touches
++    0x75, 0x01, 0x95, 0x02, 0x81, 0x02, 0x75, 0x01, 0x95, 0x06, 0x81, 0x03,
++    0x09, 0x51, 0x27, 0xFF, 0xFF, 0xFF, 0xFF, 0x75, 0x20, 0x95, 0x01, 0x81, 0x02,       // its number
++    0x05, 0x01, 0x15, 0x00, 0x26, 0xFF, 0x7F, 0x75, 0x10, 0x95, 0x01, 0x55, 0x0E, 0x65, 0x13,
++    0x09, 0x30, 0x35, 0x00, 0x46, 0x00, 0x00, 0x81, 0x02,                               // X, size filled in
++    0x09, 0x31, 0x46, 0x00, 0x00, 0x81, 0x02, 0xC0};                                    // Y
++#define PAD_X_SIZE (sizeof(PadFinger) - 12)
++#define PAD_Y_SIZE (sizeof(PadFinger) - 5)
++static const uint8_t PadHead[] = {0x05, 0x0D, 0x09, 0x05, 0xA1, 0x01, 0x85, 0x01};
++static const uint8_t PadRest[] = {
++    0x05, 0x0D, 0x55, 0x0C, 0x66, 0x01, 0x10, 0x47, 0xFF, 0xFF, 0x00, 0x00, 0x27, 0xFF, 0xFF, 0x00, 0x00,
++    0x75, 0x10, 0x95, 0x01, 0x09, 0x56, 0x81, 0x02,                                     // time
++    0x09, 0x54, 0x25, 0x05, 0x75, 0x08, 0x95, 0x01, 0x81, 0x02,                         // fingers in this report
++    0x05, 0x09, 0x09, 0x01, 0x25, 0x01, 0x75, 0x01, 0x95, 0x01, 0x81, 0x02, 0x75, 0x07, 0x95, 0x01, 0x81, 0x03, // button
++    0x55, 0x00, 0x65, 0x00, 0x35, 0x00, 0x45, 0x00, 0x05, 0x0D,
++    0x85, PAD_CAPS, 0x09, 0x55, 0x09, 0x59, 0x75, 0x08, 0x95, 0x02, 0x25, 0x0F, 0xB1, 0x02,
++    0x06, 0x00, 0xFF, 0x85, PAD_CERT, 0x09, 0xC5, 0x15, 0x00, 0x26, 0xFF, 0x00, 0x75, 0x08, 0x96, 0x00, 0x01, 0xB1, 0x02,
++    0x85, PAD_WEIGHT, 0x05, 0x0D, 0x09, 0xB0, 0x35, 0x6E, 0x46, 0xBE, 0x00, 0x66, 0x01, 0x01, 0x55, 0x00, // force of a click, 110 to 190 g
++    0x15, 0x01, 0x25, 0x03, 0x95, 0x01, 0x75, 0x08, 0xB1, 0x02,
++    0x85, PAD_STRENGTH, 0x05, 0x0E, 0x09, 0x01, 0xA1, 0x02, 0x09, 0x23, 0x35, 0x00, 0x45, 0x00, 0x65, 0x00, 0x55, 0x00, // motor
++    0x15, 0x00, 0x25, 0x64, 0x95, 0x01, 0x75, 0x08, 0xB1, 0x02, 0xC0,
++    0x85, PAD_WAVES, 0x05, 0x0E, 0x09, 0x01, 0xA1, 0x02, 0x09, 0x10, 0xA1, 0x02,        // its waveforms and their length
++    0x05, 0x0A, 0x19, 0x03, 0x29, 0x07, 0x35, 0x00, 0x45, 0x00, 0x65, 0x00, 0x55, 0x00,
++    0x16, 0x01, 0x10, 0x26, 0xFF, 0x2F, 0x95, 0x05, 0x75, 0x10, 0xB1, 0x02, 0xC0,
++    0x05, 0x0E, 0x09, 0x11, 0xA1, 0x02, 0x05, 0x0A, 0x19, 0x03, 0x29, 0x07, 0x35, 0x00, 0x45, 0x32,
++    0x66, 0x01, 0x10, 0x55, 0x0D, 0x15, 0x00, 0x25, 0x32, 0x95, 0x05, 0x75, 0x08, 0xB1, 0x02, 0xC0, 0xC0,
++    0x85, PAD_TRIGGER, 0x05, 0x0E, 0x09, 0x01, 0xA1, 0x02,                              // The system asks for a tap
++    0x09, 0x21, 0x35, 0x00, 0x45, 0x00, 0x65, 0x00, 0x55, 0x00, 0x15, 0x01, 0x25, 0x07, 0x95, 0x01, 0x75, 0x08, 0x91, 0x02,
++    0x09, 0x23, 0x15, 0x00, 0x25, 0x64, 0x95, 0x01, 0x75, 0x08, 0x91, 0x02,
++    0x09, 0x24, 0x15, 0x00, 0x25, 0x05, 0x95, 0x01, 0x75, 0x08, 0x91, 0x02,
++    0x09, 0x25, 0x35, 0x00, 0x46, 0xE8, 0x03, 0x66, 0x01, 0x10, 0x55, 0x0D, 0x15, 0x00, 0x26, 0xE8, 0x03, 0x95, 0x01, 0x75, 0x10, 0x91, 0x02,
++    0x09, 0x28, 0x36, 0xE8, 0x03, 0x46, 0x88, 0x13, 0x66, 0x01, 0x10, 0x55, 0x0D, 0x16, 0xE8, 0x03, 0x26, 0x88, 0x13, 0x95, 0x01, 0x75, 0x10, 0x91, 0x02,
++    0xC0, 0x55, 0x00, 0x65, 0x00, 0x35, 0x00, 0x45, 0x00, 0xC0,
++    0x05, 0x0D, 0x09, 0x0E, 0xA1, 0x01, 0x85, PAD_MODE, 0x09, 0x22, 0xA1, 0x02,         // How the system configures it
++    0x09, 0x52, 0x15, 0x00, 0x25, 0x0A, 0x75, 0x08, 0x95, 0x01, 0xB1, 0x02, 0xC0,
++    0x09, 0x22, 0xA1, 0x00, 0x85, PAD_SELECT, 0x09, 0x57, 0x09, 0x58,
++    0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x02, 0xB1, 0x02, 0x75, 0x06, 0x95, 0x01, 0xB1, 0x03, 0xC0, 0xC0};
++#define PAD_DESCRIPTION (sizeof(PadHead) + PAD_SLOTS * sizeof(PadFinger) + sizeof(PadRest))
++
++static void PadDescribe(const PAD *p, uint8_t out[PAD_DESCRIPTION])
++{
++    memcpy(out, PadHead, sizeof(PadHead));
++    out += sizeof(PadHead);
++    for (int i = 0; i < PAD_SLOTS; i++, out += sizeof(PadFinger)) {
++        memcpy(out, PadFinger, sizeof(PadFinger));
++        PadPut(out + PAD_X_SIZE, (p->wide * 10 + 127) / 254); // hundredths of an inch
++        PadPut(out + PAD_Y_SIZE, (p->high * 10 + 127) / 254);
++    }
++    memcpy(out, PadRest, sizeof(PadRest));
++}
++
++// Microsoft's published certification sample, for touchpads that never went through certification
++static const uint8_t PadCertificate[256] = {
++    0xfc, 0x28, 0xfe, 0x84, 0x40, 0xcb, 0x9a, 0x87, 0x0d, 0xbe, 0x57, 0x3c, 0xb6, 0x70, 0x09, 0x88,
++    0x07, 0x97, 0x2d, 0x2b, 0xe3, 0x38, 0x34, 0xb6, 0x6c, 0xed, 0xb0, 0xf7, 0xe5, 0x9c, 0xf6, 0xc2,
++    0x2e, 0x84, 0x1b, 0xe8, 0xb4, 0x51, 0x78, 0x43, 0x1f, 0x28, 0x4b, 0x7c, 0x2d, 0x53, 0xaf, 0xfc,
++    0x47, 0x70, 0x1b, 0x59, 0x6f, 0x74, 0x43, 0xc4, 0xf3, 0x47, 0x18, 0x53, 0x1a, 0xa2, 0xa1, 0x71,
++    0xc7, 0x95, 0x0e, 0x31, 0x55, 0x21, 0xd3, 0xb5, 0x1e, 0xe9, 0x0c, 0xba, 0xec, 0xb8, 0x89, 0x19,
++    0x3e, 0xb3, 0xaf, 0x75, 0x81, 0x9d, 0x53, 0xb9, 0x41, 0x57, 0xf4, 0x6d, 0x39, 0x25, 0x29, 0x7c,
++    0x87, 0xd9, 0xb4, 0x98, 0x45, 0x7d, 0xa7, 0x26, 0x9c, 0x65, 0x3b, 0x85, 0x68, 0x89, 0xd7, 0x3b,
++    0xbd, 0xff, 0x14, 0x67, 0xf2, 0x2b, 0xf0, 0x2a, 0x41, 0x54, 0xf0, 0xfd, 0x2c, 0x66, 0x7c, 0xf8,
++    0xc0, 0x8f, 0x33, 0x13, 0x03, 0xf1, 0xd3, 0xc1, 0x0b, 0x89, 0xd9, 0x1b, 0x62, 0xcd, 0x51, 0xb7,
++    0x80, 0xb8, 0xaf, 0x3a, 0x10, 0xc1, 0x8a, 0x5b, 0xe8, 0x8a, 0x56, 0xf0, 0x8c, 0xaa, 0xfa, 0x35,
++    0xe9, 0x42, 0xc4, 0xd8, 0x55, 0xc3, 0x38, 0xcc, 0x2b, 0x53, 0x5c, 0x69, 0x52, 0xd5, 0xc8, 0x73,
++    0x02, 0x38, 0x7c, 0x73, 0xb6, 0x41, 0xe7, 0xff, 0x05, 0xd8, 0x2b, 0x79, 0x9a, 0xe2, 0x34, 0x60,
++    0x8f, 0xa3, 0x32, 0x1f, 0x09, 0x78, 0x62, 0xbc, 0x80, 0xe3, 0x0f, 0xbd, 0x65, 0x20, 0x08, 0x13,
++    0xc1, 0xe2, 0xee, 0x53, 0x2d, 0x86, 0x7e, 0xa7, 0x5a, 0xc5, 0xd3, 0x7d, 0x98, 0xbe, 0x31, 0x48,
++    0x1f, 0xfb, 0xda, 0xaf, 0xa2, 0xa8, 0x6a, 0x89, 0xd6, 0xbf, 0xf2, 0xd3, 0x32, 0x2a, 0x9a, 0xe4,
++    0xcf, 0x17, 0xb7, 0xb8, 0xf4, 0xe1, 0x33, 0x08, 0x24, 0x8b, 0xc4, 0x43, 0xa5, 0xe5, 0x24, 0xc2};
++
++// Answers the system; returns the size, 0 if there is no such report or no room
++static uint32_t PadGet(const PAD *p, const CLICK *k, uint8_t report, uint8_t *out, uint32_t room)
++{
++    static const uint8_t waves[16] = {PAD_WAVES, 3, 0x10, 4, 0x10, 5, 0x10, 6, 0x10, 7, 0x10, 20, 20, 20, 20, 20};
++    uint8_t small[3] = {report, 0, 0};
++    const uint8_t *from = small;
++    uint32_t size = 2;
++    switch (report) {
++    case PAD_CAPS: small[1] = PAD_SLOTS; small[2] = 1; size = 3; break; // 1: does not move when pressed
++    case PAD_MODE: small[1] = p->mode; break;
++    case PAD_SELECT: small[1] = (uint8_t)(p->surface | p->button << 1); break;
++    case PAD_WEIGHT: small[1] = k->weight; break;
++    case PAD_STRENGTH: small[1] = k->strength; break;
++    case PAD_WAVES: from = waves; size = 16; break;
++    case PAD_CERT: size = 257; break;
++    default: return 0;
++    }
++    if (room < size)
++        return 0;
++    if (report == PAD_CERT) {
++        out[0] = report;
++        memcpy(out + 1, PadCertificate, 256);
++    } else {
++        memcpy(out, from, size);
++    }
++    return size;
++}
++
++// Takes a setting from the system. 0: refused, 1: taken, 2: taken and worth saving
++static int PadSet(PAD *p, CLICK *k, const uint8_t *in, uint32_t size)
++{
++    if (size < 2)
++        return 0;
++    switch (in[0]) {
++    case PAD_MODE:
++        if (p->mode != (in[1] == 3 ? 3 : 0)) {
++            memset(p->slot, 0, sizeof(p->slot));
++            p->knownCount = p->pressed = 0;
++        }
++        p->mode = in[1] == 3 ? 3 : 0;
++        return 1;
++    case PAD_SELECT:
++        p->surface = in[1] & 1;
++        p->button = in[1] >> 1 & 1;
++        return 1;
++    case PAD_WEIGHT:
++        if (in[1] < 1 || in[1] > 3)
++            return 0;
++        k->weight = in[1];
++        return 2;
++    case PAD_STRENGTH:
++        if (in[1] > 100)
++            return 0;
++        k->strength = in[1];
++        return 2;
++    }
++    return 0;
++}

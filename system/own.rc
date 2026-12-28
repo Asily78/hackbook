@@ -1,0 +1,119 @@
+# What this Mac needs instead of the parts for another chip.
+on early-init
+    mount tracefs tracefs /sys/kernel/tracing
+    mkdir /mnt/vendor/persist 0771 root system
+    setprop sys.use_memfd true
+    setprop vendor.all.modules.ready 1
+    setprop vendor.common.modules.ready 1
+    write /proc/sys/kernel/printk 7
+
+on init
+    start logd
+    symlink /sdcard /mnt/sdcard
+
+on early-fs
+    start vold
+
+on post-fs
+    exec u:r:shell:s0 root root shell graphics log -- /system/bin/sh /vendor/bin/own-gpu.sh start
+
+# After the services that give out memory for pictures, and before everything that draws
+on late-fs
+    exec u:r:shell:s0 root root shell graphics log -- /system/bin/sh /vendor/bin/own-gpu.sh choose
+
+on boot
+    setprop vendor.powerhal.init 1
+    setprop vendor.thermal.link_ready 1
+
+on init
+    start own-log
+
+service own-log /system/bin/sh /vendor/bin/own-log.sh
+    user root
+    group root log readproc system
+    seclabel u:r:shell:s0
+
+service vendor.keymint-default /vendor/bin/hw/android.hardware.security.keymint-service
+    class early_hal
+    user nobody
+    setenv LD_LIBRARY_PATH /vendor/lib64/own:/vendor/lib64
+
+service vendor.graphics.allocator /vendor/bin/hw/android.hardware.graphics.allocator-service.minigbm
+    class hal animation
+    user system
+    group graphics drmrpc
+    capabilities SYS_NICE
+    onrestart restart surfaceflinger
+    task_profiles ServiceCapacityLow
+
+# The same as in its own package, which comes later and is then ignored, with system/mic.c
+service vendor.audio-hal-aidl /apex/com.android.hardware.audio/bin/hw/android.hardware.audio.service-aidl.example
+    class hal
+    user audioserver
+    group audio camera drmrpc inet media mediadrm net_bt net_bt_admin net_bw_acct wakelock context_hub
+    capabilities BLOCK_SUSPEND SYS_NICE
+    rlimit rtprio 10 10
+    ioprio rt 4
+    task_profiles ProcessCapacityHigh HighPerformance
+    onrestart restart audioserver
+    setenv LD_LIBRARY_PATH /vendor/lib64/own-mic
+    setenv LD_PRELOAD /vendor/lib64/own-mic/libown-mic.so
+
+service own-setup /system/bin/sh /vendor/bin/own-setup.sh
+    disabled
+    oneshot
+    user root
+    group root shell log readproc graphics
+    seclabel u:r:shell:s0
+
+on property:sys.boot_completed=1
+    start own-setup
+    start own-mac
+
+service own-mac /vendor/bin/own-mac
+    disabled
+    user root
+    group root system input
+    seclabel u:r:shell:s0
+
+service own-bt /vendor/bin/own-bt
+    class early_hal
+    user root
+    group root bluetooth net_admin net_raw
+    seclabel u:r:shell:s0
+
+service vendor.bluetooth-own /vendor/bin/hw/android.hardware.bluetooth-service.cuttlefish
+    class hal
+    user bluetooth
+    group bluetooth system
+    capabilities BLOCK_SUSPEND NET_ADMIN SYS_NICE
+    task_profiles HighPerformance
+
+# Starts as root to look at the decoder, then goes on as mediacodec
+service own-video /vendor/bin/own-video
+    class hal
+    user root
+    group root
+    seclabel u:r:shell:s0
+
+service own-camera /vendor/bin/own-camera
+    class hal
+    user root
+    group root camera
+    seclabel u:r:shell:s0
+
+service own-speaker /vendor/bin/own-speaker --params /vendor/etc/own/speaker.sgv --wait 90
+    disabled
+    user root
+    group root audio input system
+    priority -19
+    oom_score_adjust -1000
+    task_profiles ProcessCapacityMax MaxPerformance
+    seclabel u:r:shell:s0
+
+service own-sleep /system/bin/sh /vendor/bin/own-sleep.sh
+    disabled
+    user root
+    group root system
+    seclabel u:r:shell:s0
+

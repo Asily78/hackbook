@@ -1,0 +1,64 @@
+# How it works
+
+## The disk
+
+Setup makes three partitions and touches nothing else:
+
+| Partition | Size | What is on it |
+| --- | --- | --- |
+| HACKBOOT | 5 GB | A very small macOS without programs. Apple's startup only starts systems that look like macOS and that the owner has allowed in Recovery. |
+| HACKBOOK | 7 GB | FAT. The kernel, the unchanged images from Google and one image with our changes. |
+| Data | what you chose | The apps and files of GooglebookOS. |
+
+macOS gets smaller by the same amount. Its security settings stay as they are: the lower setting belongs to HACKBOOT alone.
+
+## The start
+
+1. The Mac loads our start file from HACKBOOT. It is the first stage of Aura, with our name in place of the logo.
+2. That one reads the second stage, the kernel, the device tree and the first files from HACKBOOK. The second stage prepares Apple's chips the way Linux expects them.
+3. [`system/init.c`](../system/init.c) is the first program. It loads the drivers, connects Google's images and lays our changes over them. Google's files are never written to.
+4. Android starts as usual.
+
+## The drivers
+
+A driver that has never run on a Mac can stop it. So the riskier ones are tried in groups after Android has started, one group after the other. Before each attempt a note is written to the disk. A group that stopped the Mac twice is left out from then on, and one that worked is loaded early at the next start.
+
+The display driver has stricter rules, because a black screen cannot show a question. It runs from the first start. Getting through Google's setup counts as proof that somebody sees the picture; on a system that was set up before, My Mac asks. Without either, the driver is left out after two starts, and My Mac offers to try again.
+
+Monitors on USB-C stay off until you turn them on in My Mac, and need the display driver first. After one start without an answer they are off again. While they are off, `own_monitors` takes their display processors out of the device tree, so the ports still work for data and power.
+
+## The graphics
+
+At the first start our driver draws a few small test pictures before Android draws anything. If every pixel is right, the GPU draws the desktop from then on. If not, SwiftShader does it on the processor. When the driver or the kernel module changes, the test runs again.
+
+## The two sizes
+
+The 13-inch and the 15-inch MacBook Air have different device trees. Setup looks at the model and installs the right one. The 15-inch has other speakers. Their safe limits are not known here, so they stay off.
+
+## The speakers
+
+The speakers of a MacBook can be damaged by software. Sound goes from Android to `own-speaker`, which knows the limits of the speakers of your Mac from macOS and turns them down when they get warm. The amplifiers only stay open for 30 ms at a time and need a new permission after that. If the program stops, the speakers go quiet. They start very low and get louder over time.
+
+Android's audio service waits a little too long after every block from the microphones and loses about an eighth of a recording. `system/mic.c` is loaded into the service and takes that waiting away.
+
+If Setup cannot read the values of your speakers, they stay off. Headphones do not need any of this.
+
+## The camera
+
+GooglebookOS knows USB cameras but not Apple's. [`system/camera.c`](../system/camera.c) reads the picture of the sensor and offers it as a USB camera that exists only inside the kernel. The sensor and its light are on only while an app uses the camera. My Mac can cut the middle out of the wide picture, from 1.25x to 3x, and every app then gets that part.
+
+## Video
+
+The decoder of the Mac first decodes a short video of ours. If the pictures are right, [`own-video`](../video) offers H.264, VP9 and AV1 to every app, up to 4096 pixels wide. If not, its list stays empty and Android uses the processor. The service starts as root to look at the decoder and then gives up those rights, because it reads videos from strangers.
+
+## My Mac and updates
+
+My Mac is an ordinary app without root. `own-mac` writes its settings to the kernel, and accepts only a fixed list of them.
+
+It also looks for a newer version once a day, on the release page of this project. An update is one image with our own layer over Android's files, and a text that describes it. The text is signed with the key of the app, and an update with another signature is refused.
+
+The partition has two places for updates. A new one goes to the place that is not in use, is read back and compared, and starts with the next restart. If Android does not come up with it twice, the start goes back to the version before, and My Mac says so. "Go back" does the same by hand. An update says which kernels it goes with. A new kernel comes with Setup.
+
+## Security
+
+Compared with a real Googlebook, some protection is missing. SELinux only reports and does not block. The keys that protect your files are kept in software, not in a security chip. Google's check of the system at startup does not cover our changes. Do not use this for anything that needs strong protection.

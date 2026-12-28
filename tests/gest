@@ -1,0 +1,20 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Test only: gestures on the pretended trackpad and what Android made of them. gest NAME [GESTURE...]"""
+import subprocess,sys,re,os
+R=os.path.dirname(os.path.abspath(__file__))+"/sh1"; L=sys.argv[2:] or "move back tap click right two scroll palm type".split()
+sh=f'''P=/data/local/tmp; logcat -c
+for a in {" ".join(L)}; do log -t PADTEST "== $a"; $P/pp $a; done; sleep 1
+logcat -d -v time -s PADTEST InputDispatcher | grep -E "PADTEST|notifyMotion" | sed -E 's/.*(== [a-z0-9]*)/\\1/; s/.*notifyMotion.*eventTime=([0-9]*)ns.*source=([A-Z_|]*).* action=([A-Z0-9_()=]*).*actionButton=(0x[0-9]*).*buttonState=(0x[0-9]*), .*xCursorPosition=([0-9.nan]*), yCursorPosition=([0-9.nan]*).*/\\1 \\3 \\4 \\5 \\6 \\7/' '''
+o=subprocess.run([R,sys.argv[1],sh,"40"],capture_output=True,text=True).stdout
+name=None; ev={}
+for l in o.splitlines():
+    if l.startswith("== "): name=l[3:].strip(); ev[name]=[]
+    elif name and len(l.split())==6: ev[name].append(l.split())
+for n,e in ev.items():
+    c={}
+    for x in e: c[x[1]]=c.get(x[1],0)+1
+    b=[x for x in e if x[1] in("BUTTON_PRESS","BUTTON_RELEASE")]
+    xy=[(float(x[4]),float(x[5])) for x in e if "n" not in x[4]]
+    t=[int(x[0]) for x in e if x[1]=="HOVER_MOVE"]
+    print(f"{n:7}",*(f"{k}:{v}" for k,v in c.items()),"| buttons",[x[2] for x in b if x[1]=="BUTTON_PRESS"],"| pointer",xy and (round(xy[-1][0]-xy[0][0]),round(xy[-1][1]-xy[0][1])),"| longest gap",max([b-a for a,b in zip(t,t[1:])] or [0])//10**6,"ms")

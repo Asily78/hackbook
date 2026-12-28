@@ -1,0 +1,35 @@
+arm64: dts: apple: the MacBook Air 15-inch gets what the 13-inch has
+
+Nobody has started it on a real one yet.
+---
+diff --git a/arch/arm64/boot/dts/apple/t8142-j815.dts b/arch/arm64/boot/dts/apple/t8142-j815.dts
+--- a/arch/arm64/boot/dts/apple/t8142-j815.dts
++++ b/arch/arm64/boot/dts/apple/t8142-j815.dts
+@@ -1413,3 +1413,27 @@
+ #include "t8142-j813-dpaudio.dtsi"
+ 
+ #include "macbook-air-15-camera-cutout.dtsi"
++
++/*
++ * The headset jack reports the plug on ring sense (ADT audio-codec-output
++ * has enable-ringsense = 1, ringsense-inverted = 1). With tip sense an empty
++ * jack counts as plugged in, and all sound goes there.
++ */
++&jack_codec {
++	cirrus,ring-sense-detect;
++};
++
++/*
++ * No USB4 router: there is no driver for it here, and the USB-C ports
++ * would wait for it until the probe timeout.
++ */
++/delete-node/ &typec0_usb4;
++/delete-node/ &typec1_usb4;
++/delete-node/ &acio0_tbt;
++/delete-node/ &acio1_tbt;
++&acio0 {
++	status = "disabled";
++};
++&acio1 {
++	status = "disabled";
++};

@@ -1,0 +1,26 @@
+name: Problem
+description: Something does not install, start or work
+body:
+  - type: input
+    attributes:
+      label: Mac and macOS
+      placeholder: MacBook Air 13-inch or 15-inch, M5, macOS 27.3 (26C5035r)
+    validations:
+      required: true
+  - type: dropdown
+    attributes:
+      label: Where does it happen?
+      options: [Setup on macOS, Recovery, Start, GooglebookOS]
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: What happens?
+      description: What did you do, and what did you expect? A photo of the screen helps.
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Last start report
+      description: From Setup. Remove serial numbers, network names and addresses first.
+      render: text

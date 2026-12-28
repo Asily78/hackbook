@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="io.github.asily78.mymac" android:versionCode="8" android:versionName="27.0.4">
+	<uses-sdk android:minSdkVersion="35" android:targetSdkVersion="37" />
+	<uses-permission android:name="android.permission.INTERNET" />
+	<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+	<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+	<uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+	<application android:label="My Mac" android:icon="@mipmap/icon" android:theme="@style/App" android:allowBackup="false" android:hasCode="true">
+		<activity android:name=".Main" android:exported="true" android:launchMode="singleTask" android:resizeableActivity="true"
+			android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|keyboard|keyboardHidden|navigation|touchscreen">
+			<intent-filter>
+				<action android:name="android.intent.action.MAIN" />
+				<category android:name="android.intent.category.LAUNCHER" />
+			</intent-filter>
+			<layout android:defaultWidth="1040dp" android:defaultHeight="740dp" android:minWidth="560dp" android:minHeight="420dp" />
+		</activity>
+		<service android:name=".Daily" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE" />
+		<receiver android:name=".Daily$Start" android:exported="false">
+			<intent-filter>
+				<action android:name="android.intent.action.BOOT_COMPLETED" />
+			</intent-filter>
+		</receiver>
+	</application>
+</manifest>

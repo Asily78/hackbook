@@ -1,0 +1,26 @@
+Build the kernel on macOS
+---
+diff --git a/scripts/tools-support-relr.sh b/scripts/tools-support-relr.sh
+--- a/scripts/tools-support-relr.sh
++++ b/scripts/tools-support-relr.sh
+@@ -4,7 +4,7 @@
+ tmp_file=$(mktemp)
+ trap "rm -f $tmp_file.o $tmp_file $tmp_file.bin" EXIT
+ 
+-cat << "END" | $CC -c -x c - -o $tmp_file.o >/dev/null 2>&1
++cat << "END" | $CC --target=aarch64-linux-gnu -c -x c - -o $tmp_file.o >/dev/null 2>&1
+ void *p = &p;
+ END
+ 
+diff --git a/usr/gen_init_cpio.c b/usr/gen_init_cpio.c
+--- a/usr/gen_init_cpio.c
++++ b/usr/gen_init_cpio.c
+@@ -1,4 +1,8 @@
+ // SPDX-License-Identifier: GPL-2.0
++#ifdef __APPLE__
++#define O_LARGEFILE 0
++#define copy_file_range(...) (-1)
++#endif
+ #define _GNU_SOURCE
+ #include <stdio.h>
+ #include <stdlib.h>

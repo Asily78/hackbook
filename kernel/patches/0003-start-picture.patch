@@ -1,0 +1,168 @@
+drm: a faster start picture, until the display driver takes over
+---
+diff --git a/drivers/gpu/drm/drm_format_helper.c b/drivers/gpu/drm/drm_format_helper.c
+--- a/drivers/gpu/drm/drm_format_helper.c
++++ b/drivers/gpu/drm/drm_format_helper.c
+@@ -1057,7 +1057,48 @@
+ 		    drm_fb_xrgb8888_to_xrgb2101010_line);
+ }
+ EXPORT_SYMBOL(drm_fb_xrgb8888_to_xrgb2101010);
++
++static void drm_fb_xrgb8888_to_xbgr2101010_line(void *dbuf, const void *sbuf, unsigned int pixels)
++{
++	drm_fb_xfrm_line_32to32(dbuf, sbuf, pixels, drm_pixel_xrgb8888_to_xbgr2101010);
++}
+ 
++/**
++ * drm_fb_xrgb8888_to_xbgr2101010 - Convert XRGB8888 to XBGR2101010 clip buffer
++ * @dst: Array of XBGR2101010 destination buffers
++ * @dst_pitch: Array of numbers of bytes between the start of two consecutive scanlines
++ *             within @dst; can be NULL if scanlines are stored next to each other.
++ * @src: Array of XRGB8888 source buffers
++ * @fb: DRM framebuffer
++ * @clip: Clip rectangle area to copy
++ * @state: Transform and conversion state
++ *
++ * This function copies parts of a framebuffer to display memory and converts the
++ * color format during the process. Destination and framebuffer formats must match. The
++ * parameters @dst, @dst_pitch and @src refer to arrays. Each array must have at
++ * least as many entries as there are planes in @fb's format. Each entry stores the
++ * value for the format's respective color plane at the same index.
++ *
++ * This function does not apply clipping on @dst (i.e. the destination is at the
++ * top-left corner).
++ *
++ * Drivers can use this function for XBGR2101010 devices that don't support XRGB8888
++ * natively.
++ */
++void drm_fb_xrgb8888_to_xbgr2101010(struct iosys_map *dst, const unsigned int *dst_pitch,
++				    const struct iosys_map *src, const struct drm_framebuffer *fb,
++				    const struct drm_rect *clip,
++				    struct drm_format_conv_state *state)
++{
++	static const u8 dst_pixsize[DRM_FORMAT_MAX_PLANES] = {
++		4,
++	};
++
++	drm_fb_xfrm(dst, dst_pitch, dst_pixsize, src, fb, clip, false, state,
++		    drm_fb_xrgb8888_to_xbgr2101010_line);
++}
++EXPORT_SYMBOL(drm_fb_xrgb8888_to_xbgr2101010);
++
+ static void drm_fb_xrgb8888_to_argb2101010_line(void *dbuf, const void *sbuf, unsigned int pixels)
+ {
+ 	drm_fb_xfrm_line_32to32(dbuf, sbuf, pixels, drm_pixel_xrgb8888_to_argb2101010);
+diff --git a/drivers/gpu/drm/drm_ioctl.c b/drivers/gpu/drm/drm_ioctl.c
+--- a/drivers/gpu/drm/drm_ioctl.c
++++ b/drivers/gpu/drm/drm_ioctl.c
+@@ -705,9 +705,9 @@
+ 	DRM_IOCTL_DEF(DRM_IOCTL_MODE_CLOSEFB, drm_mode_closefb_ioctl, 0),
+ 	DRM_IOCTL_DEF(DRM_IOCTL_MODE_PAGE_FLIP, drm_mode_page_flip_ioctl, DRM_MASTER),
+ 	DRM_IOCTL_DEF(DRM_IOCTL_MODE_DIRTYFB, drm_mode_dirtyfb_ioctl, DRM_MASTER),
+-	DRM_IOCTL_DEF(DRM_IOCTL_MODE_CREATE_DUMB, drm_mode_create_dumb_ioctl, 0),
+-	DRM_IOCTL_DEF(DRM_IOCTL_MODE_MAP_DUMB, drm_mode_mmap_dumb_ioctl, 0),
+-	DRM_IOCTL_DEF(DRM_IOCTL_MODE_DESTROY_DUMB, drm_mode_destroy_dumb_ioctl, 0),
++	DRM_IOCTL_DEF(DRM_IOCTL_MODE_CREATE_DUMB, drm_mode_create_dumb_ioctl, DRM_RENDER_ALLOW),
++	DRM_IOCTL_DEF(DRM_IOCTL_MODE_MAP_DUMB, drm_mode_mmap_dumb_ioctl, DRM_RENDER_ALLOW),
++	DRM_IOCTL_DEF(DRM_IOCTL_MODE_DESTROY_DUMB, drm_mode_destroy_dumb_ioctl, DRM_RENDER_ALLOW),
+ 	DRM_IOCTL_DEF(DRM_IOCTL_MODE_OBJ_GETPROPERTIES, drm_mode_obj_get_properties_ioctl, 0),
+ 	DRM_IOCTL_DEF(DRM_IOCTL_MODE_OBJ_SETPROPERTY, drm_mode_obj_set_property_ioctl, DRM_MASTER),
+ 	DRM_IOCTL_DEF(DRM_IOCTL_MODE_CURSOR2, drm_mode_cursor2_ioctl, DRM_MASTER),
+diff --git a/drivers/gpu/drm/sysfb/drm_sysfb_helper.h b/drivers/gpu/drm/sysfb/drm_sysfb_helper.h
+--- a/drivers/gpu/drm/sysfb/drm_sysfb_helper.h
++++ b/drivers/gpu/drm/sysfb/drm_sysfb_helper.h
+@@ -120,7 +120,7 @@
+ 					      struct drm_scanout_buffer *sb);
+ 
+ #define DRM_SYSFB_PLANE_NFORMATS(_num_native) \
+-	((_num_native) + 1)
++	((_num_native) + 3)
+ 
+ #define DRM_SYSFB_PLANE_FORMAT_MODIFIERS \
+ 	DRM_FORMAT_MOD_LINEAR, \
+diff --git a/drivers/gpu/drm/sysfb/drm_sysfb_modeset.c b/drivers/gpu/drm/sysfb/drm_sysfb_modeset.c
+--- a/drivers/gpu/drm/sysfb/drm_sysfb_modeset.c
++++ b/drivers/gpu/drm/sysfb/drm_sysfb_modeset.c
+@@ -128,6 +128,8 @@
+ 	 */
+ 	static const u32 extra_fourccs[] = {
+ 		DRM_FORMAT_XRGB8888,
++		DRM_FORMAT_ABGR8888,
++		DRM_FORMAT_XBGR8888,
+ 	};
+ 	static const size_t extra_nfourccs = ARRAY_SIZE(extra_fourccs);
+ 
+@@ -232,6 +234,19 @@
+ 			return drm_fb_xrgb8888_to_bgrx8888;
+ 		case DRM_FORMAT_RGB332:
+ 			return drm_fb_xrgb8888_to_rgb332;
++		}
++	} else if (src_format == DRM_FORMAT_ABGR8888 || src_format == DRM_FORMAT_XBGR8888) {
++		/* Red and blue change places, so the helper for the other direction does it */
++		switch (dst_format) {
++		case DRM_FORMAT_XBGR8888:
++		case DRM_FORMAT_ABGR8888:
++			return drm_sysfb_memcpy;
++		case DRM_FORMAT_XRGB8888:
++		case DRM_FORMAT_ARGB8888:
++			return drm_fb_xrgb8888_to_abgr8888;
++		case DRM_FORMAT_XRGB2101010:
++		case DRM_FORMAT_ARGB2101010:
++			return drm_fb_xrgb8888_to_xbgr2101010;
+ 		}
+ 	}
+ 
+@@ -301,7 +316,7 @@
+ 	ret = drm_atomic_helper_check_plane_state(new_plane_state, new_crtc_state,
+ 						  DRM_PLANE_NO_SCALING,
+ 						  DRM_PLANE_NO_SCALING,
+-						  false, false);
++						  false, true);
+ 	if (ret)
+ 		return ret;
+ 	else if (!new_plane_state->visible)
+@@ -493,7 +508,8 @@
+ 	struct drm_crtc_state *new_crtc_state = drm_atomic_get_new_crtc_state(new_state, crtc);
+ 	int ret;
+ 
+-	if (!new_crtc_state->enable)
++	/* Android turns the screen off by taking the picture away and keeping the mode */
++	if (!new_crtc_state->enable || !new_crtc_state->active)
+ 		return 0;
+ 
+ 	ret = drm_atomic_helper_check_crtc_primary_plane(new_crtc_state);
+diff --git a/drivers/gpu/drm/sysfb/simpledrm.c b/drivers/gpu/drm/sysfb/simpledrm.c
+--- a/drivers/gpu/drm/sysfb/simpledrm.c
++++ b/drivers/gpu/drm/sysfb/simpledrm.c
+@@ -35,7 +35,7 @@
+ 
+ #include "drm_sysfb_helper.h"
+ 
+-#define DRIVER_NAME	"simpledrm"
++#define DRIVER_NAME	"vkms"
+ #define DRIVER_DESC	"DRM driver for simple-framebuffer platform devices"
+ #define DRIVER_MAJOR	1
+ #define DRIVER_MINOR	0
+@@ -939,7 +939,7 @@
+ 	.desc			= DRIVER_DESC,
+ 	.major			= DRIVER_MAJOR,
+ 	.minor			= DRIVER_MINOR,
+-	.driver_features	= DRIVER_ATOMIC | DRIVER_GEM | DRIVER_MODESET,
++	.driver_features	= DRIVER_ATOMIC | DRIVER_GEM | DRIVER_MODESET | DRIVER_RENDER,
+ 	.fops			= &simpledrm_fops,
+ };
+ 
+diff --git a/include/drm/drm_format_helper.h b/include/drm/drm_format_helper.h
+--- a/include/drm/drm_format_helper.h
++++ b/include/drm/drm_format_helper.h
+@@ -117,6 +117,10 @@
+ 				    const struct iosys_map *src, const struct drm_framebuffer *fb,
+ 				    const struct drm_rect *clip,
+ 				    struct drm_format_conv_state *state);
++void drm_fb_xrgb8888_to_xbgr2101010(struct iosys_map *dst, const unsigned int *dst_pitch,
++				    const struct iosys_map *src, const struct drm_framebuffer *fb,
++				    const struct drm_rect *clip,
++				    struct drm_format_conv_state *state);
+ void drm_fb_xrgb8888_to_argb2101010(struct iosys_map *dst, const unsigned int *dst_pitch,
+ 				    const struct iosys_map *src, const struct drm_framebuffer *fb,
+ 				    const struct drm_rect *clip,

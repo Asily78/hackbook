@@ -1,0 +1,56 @@
+Small changes that Android needs from the kernel
+---
+diff --git a/kernel/sys.c b/kernel/sys.c
+--- a/kernel/sys.c
++++ b/kernel/sys.c
+@@ -1331,6 +1331,14 @@
+ }
+ 
+ DECLARE_RWSEM(uts_sem);
++
++/* Android picks its network programs by the number of a long-term kernel. */
++static int __init uts_release(char *name)
++{
++	strscpy(init_uts_ns.name.release, name, sizeof(init_uts_ns.name.release));
++	return 0;
++}
++early_param("uts_release", uts_release);
+ 
+ #ifdef COMPAT_UTS_MACHINE
+ #define override_architecture(name) \
+diff --git a/security/selinux/hooks.c b/security/selinux/hooks.c
+--- a/security/selinux/hooks.c
++++ b/security/selinux/hooks.c
+@@ -117,7 +117,7 @@
+ static atomic_t selinux_secmark_refcount = ATOMIC_INIT(0);
+ 
+ #ifdef CONFIG_SECURITY_SELINUX_DEVELOP
+-static int selinux_enforcing_boot __initdata;
++int selinux_enforcing_boot __ro_after_init;
+ 
+ static int __init enforcing_setup(char *str)
+ {
+diff --git a/security/selinux/include/security.h b/security/selinux/include/security.h
+--- a/security/selinux/include/security.h
++++ b/security/selinux/include/security.h
+@@ -78,6 +78,7 @@
+ struct netlbl_lsm_secattr;
+ 
+ extern int selinux_enabled_boot;
++extern int selinux_enforcing_boot;
+ 
+ /*
+  * type_datum properties
+diff --git a/security/selinux/selinuxfs.c b/security/selinux/selinuxfs.c
+--- a/security/selinux/selinuxfs.c
++++ b/security/selinux/selinuxfs.c
+@@ -153,7 +153,8 @@
+ 	if (sscanf(page, "%d", &scan_value) != 1)
+ 		goto out;
+ 
+-	new_value = !!scan_value;
++	/* enforcing=0 on the command line stays: this is a bring-up kernel */
++	new_value = scan_value && selinux_enforcing_boot;
+ 
+ 	old_value = enforcing_enabled();
+ 	if (new_value != old_value) {
