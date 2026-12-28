@@ -18,4 +18,6 @@ ro.vendor.hwc.drop_drm_master=0
 vendor.hwc.drm.device=/dev/dri/card%
 ro.sf.lcd_density=240
 ro.product.manufacturer=Apple
+ro.soc.manufacturer=Apple
+ro.soc.model=T8142
 ro.product.model=Apple Googlebook 13

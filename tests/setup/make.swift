@@ -51,6 +51,10 @@ import Foundation
     let keep = work.appendingPathComponent("vendor.img")
     try fm.moveItem(at: s.folder.appendingPathComponent("vendor.img"), to: keep)
     check(s.light, "light")
+    let one = s.kept.appendingPathComponent(pack.google.images[0].sum.prefix(12) + "/lib64/libwifi-hal.so"), away = work.appendingPathComponent("one")
+    try fm.moveItem(at: one, to: away)
+    check(!s.light, "not light without one of the files")
+    try fm.moveItem(at: away, to: one)
     try s.ours(mac: mac, preboot: preboot) { _ in }
     check(try old == ["changes.img", "first.img"].map { try sha256(s.folder.appendingPathComponent($0)) }, "the same again")
     try fm.moveItem(at: keep, to: s.folder.appendingPathComponent("vendor.img"))
