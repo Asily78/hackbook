@@ -96,6 +96,14 @@ service own-video /vendor/bin/own-video
     group root
     seclabel u:r:shell:s0
 
+# Ends at once unless Touch ID was switched on, see init.c
+service own-finger /vendor/bin/own-finger
+    class hal
+    oneshot
+    user root
+    group root system
+    seclabel u:r:shell:s0
+
 service own-camera /vendor/bin/own-camera
     class hal
     user root

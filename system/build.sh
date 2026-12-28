@@ -13,6 +13,7 @@ for f in init lines bt mac camera chips ../tests/padplay; do
 		-I$work/linux/tools/include/nolibc -Wl,-z,max-page-size=65536 -s ${QEMU:+-DFAKE} -o $work/own/${f:t} $f.c
 done
 if [[ -n $QEMU ]]; then OWN_DECODER=visl sh ../video/build.sh; sh ../tests/video/build.sh; else sh ../video/build.sh; if grep -aq visl $work/own/video; then print -u2 "own-video is the one for the tests"; exit 1; fi; fi
+sh ../finger/build.sh; if [[ -z $QEMU ]] && grep -aq "test reader" $work/own/finger; then print -u2 "own-finger is the one for the tests"; exit 1; fi
 $llvm/clang --target=aarch64-linux-android35 --sysroot=$work/gpu/sr -Wall -Os -fPIC -shared -fvisibility=hidden -fno-stack-protector -fuse-ld=lld \
 	--ld-path=/opt/homebrew/opt/lld/bin/ld.lld -nostartfiles -nodefaultlibs -Wl,-z,max-page-size=65536 -Wl,-soname,libown-mic.so -s -o $work/own/mic.so mic.c -lc
 rm -rf $work/rd/mods; python3 order.py $work/out $work/rd/mods

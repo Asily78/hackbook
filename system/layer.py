@@ -114,6 +114,11 @@ add("etc/fstab.android-desktop", """/dev/block/mapper/userdata /data ext4 rw,nod
 # The video decoder for every app
 add("bin/own-video", (O / "video").read_bytes(), "vendor_shell_exec", 0o755); add("etc/media_codecs.xml", (HERE / "media_codecs.xml").read_bytes())
 add("etc/vintf/manifest/own-video.xml", '<manifest version="1.0" type="device"><hal format="aidl"><name>android.hardware.media.c2</name><version>1</version><fqname>IComponentStore/default</fqname></hal></manifest>\n')
+# Touch ID. init.c puts these two in place of the empty one and of the video decoder's when it is switched on
+add("bin/own-finger", (O / "finger").read_bytes(), "vendor_shell_exec", 0o755); add("etc/permissions/own-finger.xml", "<permissions/>\n")
+add("etc/own/finger.xml", '<permissions><feature name="android.hardware.fingerprint"/></permissions>\n')
+add("etc/own/finger-manifest.xml", '<manifest version="1.0" type="device"><hal format="aidl"><name>android.hardware.media.c2</name><version>1</version><fqname>IComponentStore/default</fqname></hal>'
+    '<hal format="aidl"><name>android.hardware.biometrics.fingerprint</name><version>5</version><fqname>IFingerprint/default</fqname></hal></manifest>\n')
 add("lib64/own-mic/libown-mic.so", (O / "mic.so").read_bytes(), "vendor_file")
 add("etc/init/own.rc", (HERE / "own.rc").read_bytes())
 there("lib64/libwifi-hal.so", "wifi lib64/libwifi-hal.so", "vendor_file")

@@ -1,0 +1,67 @@
+soc: apple: sep: Touch ID when the user wants it
+
+The store that the enclave shares with macOS can be opened for writing, but only
+after own-finger has set shared_writes. The files of the driver go to a folder that Android has.
+---
+--- a/drivers/soc/apple/store_shim.c	2026-12-28 23:31:52
++++ b/drivers/soc/apple/store_shim.c	2026-12-28 23:31:52
+@@ -17,18 +17,37 @@
+ #include <linux/file.h>
+ #include <linux/fs.h>
+ #include <linux/fs_struct.h>
++#include <linux/moduleparam.h>
+ #include <linux/platform_device.h>
+ #include <linux/sched.h>
+ #include <linux/types.h>
+ 
+ #include "shim.h"
+ 
++/* Touch ID is off until the user switches it on, and own-finger says so here */
++static bool shared_writes;
++module_param(shared_writes, bool, 0600);
++MODULE_PARM_DESC(shared_writes,
++	"Allow the enclave to write to the store that it shares with macOS. Touch ID needs it");
++
++/* Android has no /var/lib. These files must outlive the user's own */
++#define SEP_STORE_FOLDER "/var/lib/"
++#define SEP_STORE_ANDROID "/metadata/own-finger/"
++
+ static struct file *open_as_kernel(const char *path, int flags, umode_t mode)
+ {
++	char own[96];
+ 	const struct cred *old;
+ 	struct cred *kern;
+ 	struct file *f;
+ 	struct path root;
++
++	if (!strncmp(path, SEP_STORE_FOLDER, sizeof(SEP_STORE_FOLDER) - 1)) {
++		if (snprintf(own, sizeof(own), SEP_STORE_ANDROID "%s",
++			     path + sizeof(SEP_STORE_FOLDER) - 1) >= sizeof(own))
++			return ERR_PTR(-ENAMETOOLONG);
++		path = own;
++	}
+ 
+ 	kern = prepare_kernel_cred(&init_task);
+ 	if (!kern)
+@@ -98,16 +117,17 @@
+ }
+ 
+ /*
+- * hackbook only ever reads this store: macOS keeps its own keys in it, and
+- * the enclave counts what was written. A write that was refused changes nothing.
++ * macOS keeps its own keys in this store, and the enclave counts what was
++ * written. So it is only read, unless the user has switched Touch ID on. A
++ * write that was refused changes nothing.
+  */
+ void *sep_store_open_block(const char *path, int writable)
+ {
+ 	struct file *f;
+ 
+-	if (writable)
++	if (writable && !shared_writes)
+ 		return NULL;
+-	f = open_as_kernel(path, O_RDONLY | O_LARGEFILE, 0);
++	f = open_as_kernel(path, (writable ? O_RDWR : O_RDONLY) | O_LARGEFILE, 0);
+ 	if (IS_ERR(f))
+ 		return NULL;
+ 	if (!S_ISBLK(file_inode(f)->i_mode)) {

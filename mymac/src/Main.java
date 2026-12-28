@@ -422,6 +422,8 @@ public final class Main extends Activity {
 				String now = done ? then : "The Mac did not take this setting.";
 				if (name.equals("monitors"))
 					askedPorts = now;
+				else if (name.equals("touch"))
+					askedFinger = now;
 				else
 					asked = now;
 				fill();
@@ -576,14 +578,42 @@ public final class Main extends Activity {
 		driver(c, "Keyboard light", "driver.keys", () -> on("driver.keys") ? "Ready" : "Not found");
 		driver(c, "Light sensor and lid", "driver.light", () -> on("driver.light") ? "Ready" : "Not found");
 		driver(c, "Camera", "driver.camera", () -> on("driver.camera") ? "Ready" : "Not found");
-		driver(c, "Touch ID", "driver.touch", () -> "Not supported yet");
+		driver(c, "Touch ID", "driver.touch", () -> on("driver.touch") ? "Ready" : on("touch.sensor") ? "Off, see below" : "Not found");
 		driver(c, "USB-C monitors", "driver.monitors", () -> number("driver.monitors") > 1 ? "Connected" : on("driver.monitors") ? "Ready" : "Off, see Display");
+		finger();
 		c = card();
 		title(c, "Test video and the Neural Engine", "Gives both real work and shows above how fast they are");
 		LinearLayout b = look.row();
 		b.setPadding(0, look.px(16), 0, 0);
 		b.addView(look.button("Test now", false, () -> new Thread(() -> Helper.tell("test")).start()));
 		c.addView(b);
+	}
+
+	private String askedFinger;
+
+	private void finger() {
+		String state = SystemProperties.get("vendor.own.touch", "off");
+		if (!on("touch.sensor") && state.equals("off"))
+			return;
+		LinearLayout c = card(), buttons = look.row();
+		buttons.setPadding(0, look.px(16), 0, 0);
+		if (askedFinger != null)
+			title(c, askedFinger, null);
+		else if (state.equals("on")) {
+			title(c, "Touch ID is on", "A finger unlocks the screen. After a start Hackbook asks for your PIN or password once.");
+			buttons.addView(look.button("Add a finger", true, () -> open("android.settings.FINGERPRINT_ENROLL")));
+			buttons.addView(look.button("Turn off", false, () -> answer("touch", "off", "The next start is without Touch ID.")));
+			c.addView(buttons);
+		} else if (state.equals("failed")) {
+			title(c, "Touch ID did not start", "The Secure Enclave of this Mac did not take part. Everything else works as before.");
+			buttons.addView(look.button("Turn off", false, () -> answer("touch", "off", "The next start is without Touch ID.")));
+			c.addView(buttons);
+		} else {
+			title(c, "Touch ID is off", "The Secure Enclave keeps your fingers in one store for every system on this Mac. When you turn this on, Hackbook writes to that store, also to a record that was there before, and this cannot be taken back. "
+				+ "Touch ID in macOS should go on working, but it may ask you to add your fingers again.");
+			buttons.addView(look.button("Turn on at the next start", false, () -> answer("touch", "on", "Restart when you are ready. Then add a finger here.")));
+			c.addView(buttons);
+		}
 	}
 
 	/** What the test after the start found, see own-chips.sh */

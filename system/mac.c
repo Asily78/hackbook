@@ -221,6 +221,20 @@ static void drivers(int to)
 	if (d)
 		closedir(d);
 	tell(to, "driver.camera", camera);
+	int sensor = 0;	/* Touch ID: 1 when the enclave and its sensor answer */
+	d = opendir("/sys/bus/platform/devices");
+	while (next(d, "", n, sizeof n)) {
+		snprintf(p, sizeof p, "/sys/bus/platform/devices/%s/diag/sensor", n);
+		if (strstr(n, ".sep"))
+			sensor |= get(p, cards, sizeof cards) > 0 && (!strncmp(cards, "bound", 5) || !strncmp(cards, "online", 6));
+	}
+	if (d)
+		closedir(d);
+#ifdef FAKE
+	sensor = 1;
+#endif
+	tell(to, "touch.sensor", sensor);
+	tell(to, "driver.touch", !access("/dev/own-touch", F_OK));	/* From own-finger */
 	tell(to, "driver.trackpad", !access("/sys/module/hid_magicmouse", F_OK));
 	chip(to, "video"), chip(to, "neural");
 }
@@ -278,7 +292,7 @@ static int speed(const char *v)	/* save, normal or full */
 static const struct { const char *name, *values; } known[] = {	/* What may be asked for. Nothing else gets through */
 	{"keys", " media standard "}, {"command", " command option "}, {"click", " normal light firm "}, {"limit", " 80 100 "},
 	{"speed", " save normal full "}, {"light", " up down "}, {"display", " keep try off "}, {"monitors", " keep try off "},
-	{"zoom", " 100 125 150 200 300 "},
+	{"zoom", " 100 125 150 200 300 "}, {"touch", " on off "},
 };
 
 static int set(const char *name, const char *v)
@@ -299,6 +313,8 @@ static int set(const char *name, const char *v)
 		snprintf(p, sizeof p, "add 00000000-0000-4000-8000-000000000002 HACKBOOK=%d", (*v == 'k' ? 2 : *v == 't' ? 3 : 4) + 3 * (*name == 'm'));
 		return put("/sys/class/mem/null/uevent", p);
 	}
+	if (!strcmp(name, "touch"))
+		return put("/sys/class/mem/null/uevent", v[1] == 'n' ? "add 00000000-0000-4000-8000-000000000002 HACKBOOK=8" : "add 00000000-0000-4000-8000-000000000002 HACKBOOK=9");
 	if (!strcmp(name, "zoom"))
 		return 1;	/* own-camera reads what is kept */
 	int done = 0;

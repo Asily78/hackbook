@@ -371,6 +371,16 @@ static void ports(const char *node)
 
 static void answer(const char *node, char c)
 {
+	if (c > '7') {	/* Touch ID on or off, from the next start */
+		int fd = recall(node), i = called("fingerprint"), on = c == '8';
+		if (fd >= 0 && i >= 0 && group[i].radio != on) {
+			group[i].radio = on;
+			keep(fd);
+			say("Touch ID from the next start: ", on ? "on" : "off");
+		}
+		close(fd);
+		return;
+	}
 	int fd = recall(node), i = called(c > '4' ? "monitors" : "display");
 	if (c > '4')
 		c -= 3;
@@ -479,7 +489,7 @@ static void later(const char *node)
 				serve(t + 9);
 			else if (!strcmp(t, "SYNTH_ARG_HACKBOOK=1"))	/* own-setup.sh: Android has started */
 				trial(node, 0);
-			else if (!strncmp(t, "SYNTH_ARG_HACKBOOK=", 19) && t[19] > '1' && t[19] < '8')	/* My Mac */
+			else if (!strncmp(t, "SYNTH_ARG_HACKBOOK=", 19) && t[19] > '1' && t[19] <= '9')	/* My Mac */
 				answer(node, t[19]);
 	}
 }
@@ -903,6 +913,10 @@ int main(void)
 	for (int i = 0; i < groups; i++)
 		if (!strcmp(group[i].name, "bluetooth") && group[i].good && group[i].radio != 2 && group[i].fails < 2 && !mount("/root/vendor/etc/own/bluetooth.xml", "/root/vendor/etc/permissions/own.xml", NULL, MS_BIND, NULL))
 			say("Bluetooth is announced", "");
+	int touch = called("fingerprint");	/* Touch ID, only when it was switched on in My Mac */
+	if (touch >= 0 && group[touch].radio == 1 && group[touch].fails < 2 && !mount("/root/vendor/etc/own/finger.xml", "/root/vendor/etc/permissions/own-finger.xml", NULL, MS_BIND, NULL) &&
+			!mount("/root/vendor/etc/own/finger-manifest.xml", "/root/vendor/etc/vintf/manifest/own-video.xml", NULL, MS_BIND, NULL))
+		say("Touch ID is announced", "");
 	umount2("/dev", 2);
 	put("tmpfs", "/root/dev", "tmpfs", MS_NOSUID, "mode=0755");
 	put("devpts", "/root/dev/pts", "devpts", 0, NULL);
