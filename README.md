@@ -25,7 +25,7 @@ SELinux only reports and does not block, and the keys for your files are kept in
 
 You need a MacBook Air with M5, macOS 27, about 50 GB of free space, and the power adapter. On the 15-inch model the speakers stay silent, because nobody has worked out their safe limits.
 
-1. Get `Hackbook-Setup.zip` from the [releases](https://github.com/Asily78/hackbook/releases). If there is none yet, you can [build it](docs/building.md).
+1. Get `Hackbook-Setup.zip` from the [releases](https://github.com/Asily78/hackbook/releases). You can also [build it](docs/building.md) yourself.
 2. Open Hackbook Setup. macOS blocks it the first time, because I don't have a paid Apple developer account. Go to System Settings, Privacy & Security, and click Open Anyway.
 3. Choose the size and let it work. It downloads 7.7 GB from Google.
 4. Shut down the Mac, hold the power button, choose Hackbook and enter your password. Setup shows this step as an animation before you close it.
