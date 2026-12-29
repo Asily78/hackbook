@@ -1,0 +1,46 @@
+name: MacBook Air 15-inch
+description: You tried Hackbook on the 15-inch model. Tell what works
+labels: ["15-inch"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Nobody has reported a 15-inch MacBook Air with M5 yet, so every answer helps, also when all of it works.
+        Go through the list in the order it has. It takes about ten minutes.
+  - type: input
+    attributes:
+      label: Hackbook and macOS
+      placeholder: Hackbook 27.1.2, macOS 27.3 (26C5035r)
+    validations:
+      required: true
+  - type: checkboxes
+    attributes:
+      label: What works?
+      options:
+        - label: Setup finished and Hackbook starts
+        - label: The picture fills the screen and is sharp
+        - label: Trackpad and keyboard
+        - label: Wi-Fi
+        - label: Bluetooth
+        - label: Graphics (My Mac shows the driver as on)
+        - label: Brightness and keyboard light
+        - label: Camera
+        - label: Microphones
+        - label: Headphones
+        - label: Closing the lid for a few minutes, then opening it
+  - type: dropdown
+    attributes:
+      label: Speakers
+      description: They start quiet on purpose. Turn the volume up slowly, and stop if anything sounds wrong.
+      options: [Clean at every volume, Too quiet, They crackle or distort, No sound, Not tried]
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: What does not work?
+      description: A photo of the screen helps.
+  - type: textarea
+    attributes:
+      label: Last start report
+      description: From Setup. Remove serial numbers, network names and addresses first.
+      render: text
