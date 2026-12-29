@@ -43,6 +43,12 @@ Android's audio service waits a little too long after every block from the micro
 
 If Setup cannot read the values of your speakers, they stay off. Headphones do not need any of this.
 
+## Touch ID
+
+The Secure Enclave takes the picture of a finger, compares it and keeps it. [`own-finger`](../finger) only hears whether it was one of yours, and tells Android. It unlocks the screen, but not the keys of apps.
+
+The enclave has one store for every system on the Mac. Adding a finger writes to it, also to a record that macOS made, and that cannot be taken back. So Touch ID is off, and the kernel refuses every write, until you turn it on in My Mac. It has only run with a pretend reader so far.
+
 ## The camera
 
 GooglebookOS knows USB cameras but not Apple's. [`system/camera.c`](../system/camera.c) reads the picture of the sensor and offers it as a USB camera that exists only inside the kernel. The sensor and its light are on only while an app uses the camera. My Mac can cut the middle out of the wide picture, from 1.25x to 3x, and every app then gets that part.

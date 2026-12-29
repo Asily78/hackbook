@@ -15,9 +15,12 @@ I have it running on one Mac, a 13-inch MacBook Air with macOS 27.3 beta (26C503
 | --- | --- |
 | Works | desktop and apps, keyboard, trackpad, graphics, Wi-Fi, speakers, headphones, microphones, camera, Bluetooth, brightness, keyboard light, USB-C devices and monitors, battery, video decoder, light and deep sleep |
 | Not tried yet | the 15-inch model |
-| Missing | Touch ID, Thunderbolt, apps cannot use the Neural Engine yet |
+| Experimental | Touch ID, off until you turn it on |
+| Missing | Thunderbolt, apps cannot use the Neural Engine yet |
 
 The driver for USB-C monitors is off until you turn it on in My Mac. A driver that stops the Mac twice is left out from then on.
+
+Touch ID has not been tried on a real Mac yet. The Secure Enclave keeps the fingers of every system on the Mac in one store. If you turn it on, Hackbook writes to that store, and this cannot be taken back. While it is off, nothing is written.
 
 SELinux only reports and does not block, and the keys for your files are kept in software. Don't use it for anything that needs strong protection.
 

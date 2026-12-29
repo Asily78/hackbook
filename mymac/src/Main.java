@@ -109,7 +109,10 @@ public final class Main extends Activity {
 	}
 
 	private void show(Map<String, String> m) {
+		boolean sensor = on("touch.sensor");
 		now = m;
+		if (at == 4 && sensor != on("touch.sensor"))	/* The card of Touch ID is only there with a sensor */
+			fill();
 		long a = number("cpu.all"), i = number("cpu.idle");
 		if (all > 0 && a > all)
 			load = (int) (100 - 100 * (i - idle) / (a - all));
@@ -612,8 +615,8 @@ public final class Main extends Activity {
 			buttons.addView(look.button("Turn off", false, () -> answer("touch", "off", "The next start is without Touch ID.")));
 			c.addView(buttons);
 		} else {
-			title(c, "Touch ID is off", "The Secure Enclave keeps your fingers in one store for every system on this Mac. When you turn this on, Hackbook writes to that store, also to a record that was there before, and this cannot be taken back. "
-				+ "Touch ID in macOS should go on working, but it may ask you to add your fingers again.");
+			title(c, "Touch ID (experimental)", "Nobody has tried this on a real Mac yet. The Secure Enclave keeps your fingers in one store for every system on this Mac. When you turn this on, Hackbook writes to that store, also to a record that was there before, and this cannot be taken back. "
+				+ "Touch ID in macOS should go on working, but it may ask you to add your fingers again. Have your Mac password at hand.");
 			buttons.addView(look.button("Turn on at the next start", false, () -> answer("touch", "on", "Restart when you are ready. Then add a finger here.")));
 			c.addView(buttons);
 		}

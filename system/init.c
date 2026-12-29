@@ -292,6 +292,7 @@ static int called(const char *name)
 	return -1;
 }
 
+static int switching;	/* This process brings the answer for Touch ID */
 static void keep(int fd)
 {
 	static char b[4096];
@@ -299,6 +300,12 @@ static void keep(int fd)
 	lseek(fd, 0, SEEK_SET);
 	if (read(fd, b, sizeof b) != sizeof b)
 		return;
+	/* The switch of Touch ID can be pressed while the trials still run. Only the switch itself changes it */
+	int touch = called("fingerprint");
+	b[2047] = 0;
+	char *at = switching || touch < 0 ? NULL : strstr(b, "\nfingerprint ");
+	if (at && strlen(at) >= 18)
+		group[touch].radio = at[17] == '1';
 	memset(b, 0, 2048);	/* The name of the file is behind it */
 	n = snprintf(b, 2000, "drivers %x\n", stamp);
 	for (int i = 0; i < groups; i++)
@@ -374,7 +381,7 @@ static void answer(const char *node, char c)
 	if (c > '7') {	/* Touch ID on or off, from the next start */
 		int fd = recall(node), i = called("fingerprint"), on = c == '8';
 		if (fd >= 0 && i >= 0 && group[i].radio != on) {
-			group[i].radio = on;
+			group[i].radio = on, switching = 1;
 			keep(fd);
 			say("Touch ID from the next start: ", on ? "on" : "off");
 		}
