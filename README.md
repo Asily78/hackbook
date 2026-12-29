@@ -13,10 +13,10 @@ I have it running on one Mac, a 13-inch MacBook Air with macOS 27.3 beta (26C503
 
 | | |
 | --- | --- |
-| Works | desktop and apps, keyboard, trackpad, graphics, Wi-Fi, speakers, headphones, microphones, camera, Bluetooth, brightness, keyboard light, USB-C devices and monitors, battery, video decoder, light and deep sleep |
+| Works | desktop and apps, keyboard, trackpad, graphics, Wi-Fi, speakers, headphones, microphones, camera, Bluetooth, brightness, keyboard light, USB-C devices and monitors, battery, video decoder, sleep |
 | Not tried yet | the 15-inch model |
 | Experimental | Touch ID, off until you turn it on. The Neural Engine for apps |
-| Missing | Thunderbolt |
+| Missing | Thunderbolt, deep sleep |
 
 The driver for USB-C monitors is off until you turn it on in My Mac. A driver that stops the Mac twice is left out from then on.
 
