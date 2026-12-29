@@ -300,6 +300,7 @@ Result execute(Ready &n, const Request &q, bool measure)
 	for (size_t i = 0; i < from.size(); i++) fill(n.model.operands[n.model.inputs[i]], from[i], n.in_dims[i], n.engine->surface(n.in[i]));
 	const auto t = Clock::now();
 	if (!n.engine->run()) return wrong++, say("the engine did not finish"), r;
+	wrong = 0;	// Only failures in a row count
 	r.engine = since(t);
 	for (size_t i = 0; i < to.size(); i++) empty(n.model.operands[n.model.outputs[i]], n.engine->surface(n.out[i]), n.out_dims[i], to[i]);
 	r.status = FINE, r.all = since(start);
