@@ -5,7 +5,7 @@ import Foundation
 
 struct Own {
   let wireless, trackpad: Data
-  let camera: Data?
+  let camera, noise: Data?
 
   static func files(board: String, build: String, preboot: URL) throws -> Own {
     let from = preboot.appendingPathComponent("restore"), wrong = Problem("The firmware files of macOS are not complete. Install the newest update of macOS and try again.")
@@ -19,7 +19,8 @@ struct Own {
     let file = from.appendingPathComponent(touch)
     guard try Source.sum(file, kind: (parts["Multitouch"]?["Info"] as? [String: Any])?["Img4PayloadType"] as? String) == sum else { throw wrong }
     return Own(wireless: try wireless(table, ticket, sums: radio.values.compactMap { $0["Digest"] as? Data }), trackpad: try trackpad(Data(contentsOf: file)),
-      camera: (try? Data(contentsOf: URL(fileURLWithPath: "/usr/libexec/appleh16camerad"), options: .alwaysMapped)).flatMap(camera))
+      camera: (try? Data(contentsOf: URL(fileURLWithPath: "/usr/libexec/appleh16camerad"), options: .alwaysMapped)).flatMap(camera),
+      noise: noise(board))
   }
 
   // What the image processor needs for good colours and light. macOS carries it inside a program, on a page of its own. Without it the camera works, only plainer
@@ -31,6 +32,13 @@ struct Own {
       all.insert(Data(program[at..<at + size]))
     }
     return all.count == 1 ? all.first : nil
+  }
+
+  // The networks that clean the camera's picture on the Neural Engine. Without them the camera works with a quarter of its points
+  static func noise(_ board: String) -> Data? {
+    let file = URL(fileURLWithPath: "/System/Library/Isp/afpp/\(board.lowercased())/ispane.afpp")
+    guard let d = try? Data(contentsOf: file, options: .alwaysMapped), d.count > 1 << 20, d.count < 64 << 20 else { return nil }
+    return d
   }
 
   // The Wi-Fi chip takes Apple's table with the signature for this board behind it. Every part must be the one in Apple's list

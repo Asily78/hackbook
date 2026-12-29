@@ -53,6 +53,10 @@ The enclave has one store for every system on the Mac. Adding a finger writes to
 
 GooglebookOS knows USB cameras but not Apple's. [`system/camera.c`](../system/camera.c) reads the picture of the sensor and offers it as a USB camera that exists only inside the kernel. The sensor and its light are on only while an app uses the camera. My Mac can cut the middle out of the wide picture, from 1.25x to 3x, and every app then gets that part.
 
+The sensor makes video, with other rules for light and colour than Android expects from a USB camera, so the program converts every point. For its best pictures the sensor needs networks that clean the noise on the Neural Engine. Setup copies them from macOS. Without them the driver reads the sensor with a quarter of its points.
+
+The effects for video calls, like the blur behind a person, are Google's and run on the GPU inside the camera service. If they stop that service or do not start, [`system/own-effects.sh`](../system/own-effects.sh) switches them off, and the camera goes on without them.
+
 ## Video
 
 The decoder of the Mac first decodes a short video of ours. If the pictures are right, [`own-video`](../video) offers H.264, VP9 and AV1 to every app, up to 4096 pixels wide. If not, its list stays empty and Android uses the processor. The service starts as root to look at the decoder and then gives up those rights, because it reads videos from strangers.

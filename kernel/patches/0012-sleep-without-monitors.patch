@@ -1,0 +1,117 @@
+soc: apple: sleep: lower the external displays of T8142 without a driver, too
+
+With monitors switched off nothing is bound to the two external display processors. They stayed on,
+nothing refused the sleep, and the power engine waits for them without an end: a dark Mac that does
+not come back. Also from the kernel this one is based on: an alarm that was cancelled is not armed
+again (b459a4b9e), and a sleep that did not happen leaves nothing of the SART behind (8d73b3db2).
+---
+--- a/drivers/soc/apple/sart.c	2026-12-29 14:57:58
++++ b/drivers/soc/apple/sart.c	2026-12-29 14:57:58
+@@ -618,6 +618,7 @@
+ 
+ 	spin_lock_irqsave(&sart->lock, irqflags);
+ 	if (!sart->saved_valid || !pm_resume_via_firmware()) {
++		sart->saved_valid = false;
+ 		spin_unlock_irqrestore(&sart->lock, irqflags);
+ 		return 0;
+ 	}
+--- a/drivers/soc/apple/sleep-t6050.h	2026-12-29 14:57:58
++++ b/drivers/soc/apple/sleep-t6050.h	2026-12-29 14:57:58
+@@ -753,6 +753,12 @@
+ 					 len);
+ }
+ 
++/* The PMU's RTC alarm can fire: enabled, and its interrupt not masked. */
++static bool t6050_rtc_alarm_armed(u8 control, u8 mask)
++{
++	return (control & T6050_RTC_CTL_ARMED) && !(mask & BIT(0));
++}
++
+ /* Before the shared last-stop/enclave boundary: failure must leave ANS running. */
+ static int t6050_sleep_check_alarm(struct apple_sleep *s)
+ {
+@@ -765,7 +771,7 @@
+ 	if (!ret)
+ 		ret = t6050_sleep_pmu_xfer(s, T6050_SPMI_EXT_READL, T6050_RTC_MASK, NULL, &mask, 1);
+ 	/* No armed alarm is no refusal: the SMC's wake sources (lid, keys) do not need it */
+-	if (!ret && (!(control & T6050_RTC_CTL_ARMED) || (mask & BIT(0))))
++	if (!ret && !t6050_rtc_alarm_armed(control, mask))
+ 		return 0;
+ 	if (!ret)
+ 		ret = t6050_sleep_pmu_xfer(s, T6050_SPMI_EXT_READL, T6050_RTC_COMPARE, NULL,
+--- a/drivers/soc/apple/sleep.c	2026-12-29 14:57:58
++++ b/drivers/soc/apple/sleep.c	2026-12-29 14:57:58
+@@ -5137,7 +5137,11 @@
+ 		 * all off.
+ 		 */
+ 		if (!s->display[i].bound) {
+-			if (i != 0 && !s->soc->lower_unbound_displays)
++			/*
++			 * T8142's external DCPs are lowered here in any case: nothing refused the sleep
++			 * because of them, and the engine waits for one that stays on, for good.
++			 */
++			if (i != 0 && !soc->lower_unbound_displays && !soc->dispext_optional)
+ 				continue;
+ 			/*
+ 			 * Otherwise writing its CPU word faults: no driver released its slice.
+@@ -5214,7 +5218,8 @@
+ 
+ 		if (sleep_dispext_skip(s, i))
+ 			continue;
+-		if (i != 0 && !s->display[i].bound && !s->soc->lower_unbound_displays)
++		if (i != 0 && !s->display[i].bound && !soc->lower_unbound_displays &&
++		    !soc->dispext_optional)
+ 			continue;
+ 
+ 		err = sleep_ps_wait_off(s, domains[i][0]);
+@@ -11777,8 +11782,8 @@
+  * 0x41. T6050's post-timer step at the same addresses (apple,pmu-alarm-rearm 0x43 0x41). The
+  * opcode carries the byte count (his follow-up fix). The compare and the counter are read here,
+  * before the cores' window, with the notes, and the compare is written back as read: a sleep
+- * lasts until a key, the trackpad, the lid, the power button or an alarm already in the
+- * compare wakes it.
++ * lasts until a key, the trackpad, the lid, the power button or an alarm still armed in the
++ * PMU wakes it.
+  * J813 still resets with it (PMU took all four commands), so this is parity, not the fix.
+  */
+ static bool sleep_pmu_alarm = true;
+@@ -11792,20 +11797,28 @@
+ static int t8142_pmu(struct apple_sleep *s, u32 mask, u8 opcode, u16 address, const u8 *wr,
+ 		     u8 *rd, unsigned int len)
+ {
++	KUNIT_STATIC_STUB_REDIRECT(t8142_pmu, s, mask, opcode, address, wr, rd, len);
+ 	return t6050_sleep_pmu_xfer_post(s, mask, opcode | (len - 1), address, wr, rd, len);
+ }
+ 
+ static void t8142_alarm_prepare(struct apple_sleep *s)
+ {
+ 	u32 mask = s->soc->spmi_notify_sleep;
+-	u8 ticks[8] = {};
++	u8 ticks[8] = {}, control, masked;
+ 
+ 	t8142_alarm_ok = false;
+ 	t8142_post_ret = -ENODATA;
+ 	if (!s->spmi || !READ_ONCE(sleep_pmu_alarm))
+ 		return;
+ 	t6050_sleep_pmu_drain(s);
+-	if (!t8142_pmu(s, mask, T6050_SPMI_EXT_READL, T6050_RTC_COMPARE, NULL, t8142_alarm, 4) &&
++	/*
++	 * A cancelled alarm keeps its compare: only the control and the mask say that it is off.
++	 * Armed again after the timer, it would wake the Mac at a time nobody asked for.
++	 */
++	if (!t8142_pmu(s, mask, T6050_SPMI_EXT_READL, T6050_RTC_CTL, NULL, &control, 1) &&
++	    !t8142_pmu(s, mask, T6050_SPMI_EXT_READL, T6050_RTC_MASK, NULL, &masked, 1) &&
++	    t6050_rtc_alarm_armed(control, masked) &&
++	    !t8142_pmu(s, mask, T6050_SPMI_EXT_READL, T6050_RTC_COMPARE, NULL, t8142_alarm, 4) &&
+ 	    !t8142_pmu(s, mask, T6050_SPMI_EXT_READL, T6050_RTC_COUNTER, NULL, ticks, 6)) {
+ 		t8142_alarm_counter = get_unaligned_le64(ticks) >> 16;
+ 		t8142_alarm_ok = true;
+@@ -12008,7 +12021,7 @@
+ 		flags |= 0x20;
+ 	t8142_commit_digest(s);
+ 	t8142_alarm_prepare(s);
+-	/* +20: the alarm read (1 = ready, 0 = off or failed) */
++	/* +20: the alarm read (1 = ready, 0 = none armed, off or failed) */
+ 	sleep_note_at(s, 20, t8142_alarm_ok);
+ 	/* +21: mem_boot (bit 0 asked, bit 1 replayed, bit 2 floor stepped), +22 fingerprint mismatches */
+ 	sleep_note_at(s, 21, (READ_ONCE(sleep_mem_boot) ? 1 : 0) | (s->mem_boot_done ? 2 : 0) |

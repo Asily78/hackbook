@@ -26,6 +26,7 @@ hide(*[p for p in names("etc/init/hw", r"qcom|qti|target")])
 hide(*names("etc/vintf/manifest", r"^(?!android\.hardware\.camera\.provider).*(qti|qcom|qspa|qasr|IAGM|IListenSound|IPAL|trusty|weaver|bluetooth|bt_lmp|bttpi|c2_manifest|futility|i2c|camera-tool|oemlock|boot-service|mdtool|snapshot|usb|sensors-multihal|charge_control|memtrack|keyboard_proxy)"))
 hide(*names("etc/permissions", r"bluetooth|vulkan|sensor|nfc|qti|qcom|aicore_qc|fingerprint|strongbox"))
 hide(*names("lib64", r"Qnn|LiteRt.*Qualcomm|^libOpenCL\.so$"))	# For the AI chip and the graphics of that laptop. Without them Google's apps go straight to the graphics or the processor
+hide("etc/init/android.hardware.thermal-service.desktop.rc")	# See own.rc
 hide("overlay/framework-res__quartz__auto_generated_rro_vendor.apk", "overlay/SettingsGoogleFutureFaceEnroll__quartz__auto_generated_rro_vendor.apk")	# names the face and finger readers of that laptop
 hide("apex/com.android.hardware.audio.desktop-arpal.apex", "apex/com.android.hardware.fingerprint.crosfp.apex", "apex/com.android.hardware.keymint.strongbox.desktop.apex", "apex/com.google.android.hardware.biometrics.face.apex")
 
@@ -39,6 +40,7 @@ add("bin/hw/android.hardware.bluetooth-service.cuttlefish", (R / "aosp/bluetooth
 there("firmware/apple/centauri/j813-ftab.bin", "wireless", "vendor_firmware_file")	# The program of the Wi-Fi chip
 there("firmware/apple/tpmtfw-j813.bin", "trackpad", "vendor_firmware_file")
 there("firmware/apple/isp_2224_01XX.dat", "camera", "vendor_firmware_file")
+there("firmware/apple/ispane-j813.afpp", "noise", "vendor_firmware_file")	# With it the sensor gives all of its points, and the Neural Engine cleans the picture
 add("firmware/apple/avd-fw-v5-t2.bin", (HERE.parent / "kernel/firmware/avd-fw-v5-t2.bin").read_bytes(), "vendor_firmware_file")	# Runs inside the video decoder
 add("bin/own-chips", (O / "chips").read_bytes(), "vendor_shell_exec", 0o755)
 add("bin/own-chips.sh", (HERE / "own-chips.sh").read_bytes(), "vendor_shell_exec", 0o755)
@@ -60,7 +62,15 @@ add("etc/camera/internal_usb_camera_info.txtpb", """camera_modules {
   }
 }
 """)
-add("etc/camera/effect_config_usb.json", '{"stream_manipulators": []}\n')	# Google's effects for video calls want the graphics of a Googlebook. With them the camera does not open
+# The effects for video calls, like the blur behind a person. They are drawn by the GPU, with OpenGL because there is no OpenCL here.
+# Until own-effects.sh finds that they work, the camera goes without them
+add("etc/camera/effect_config_usb.json", '{ "stream_manipulators": [] }\n')
+add("etc/own/effects.json", json.dumps({"stream_manipulators": [
+    {"name": "Include", "config": "/vendor/etc/camera/common_post_process.json"},
+    {"name": "VcEffects", "config": {"segmentation_gpu_api": "OpenGl", "relighting_gpu_api": "OpenGl", "segmentation_delegate": "Gpu", "relighting_delegate": "Gpu",
+        "retouch_delegate": "Gpu", "enable_latency_logs": False}},
+    {"name": "AutoFraming", "config": {"process_frame_rate": 0, "enable_logs": False}}]}, indent=1) + "\n")
+add("bin/own-effects.sh", (HERE / "own-effects.sh").read_bytes(), "vendor_shell_exec", 0o755)
 
 # Open replacements, from Google's public test image of AOSP
 K = A / "com.android.hardware.keymint.rust_nonsecure"

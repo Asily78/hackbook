@@ -55,6 +55,7 @@ sh tests/setup/run.sh "$PWD/work/t/setup" "$PWD/out/Hackbook Setup.app/Contents/
 python3 tests/setup/finish.py work/t/finish
 python3 tests/startcheck.py
 sh tests/sleep.sh
+sh tests/camera/colors.sh
 sh tests/neural/check/run.sh work/t/neural.bin
 python3 tests/neural/compare.py work/t/compare
 sh tests/neural/network.sh

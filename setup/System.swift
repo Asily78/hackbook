@@ -170,6 +170,7 @@ struct System {
       case "wireless": data = own.wireless
       case "trackpad": data = own.trackpad
       case "camera": guard let d = own.camera else { continue }; data = d
+      case "noise": guard let d = own.noise else { continue }; data = d
       case "neural": guard let d = try? Data(contentsOf: folder.deletingLastPathComponent().appendingPathComponent("neural.bin")) else { continue }; data = d  // Networks for the test, see tests/neural
       case "speakers": guard let d = try? Data(contentsOf: voice), !d.isEmpty else { continue }; data = d
       case "copy": data = try google(w[1])
@@ -178,7 +179,7 @@ struct System {
       default: throw Problem("Setup is damaged. Download it again.")
       }
       // The names in the list are those for the 13-inch Mac
-      let path = ["wireless", "trackpad"].contains(w[0]) ? path.replacingOccurrences(of: "j813", with: mac.board.lowercased()) : path
+      let path = ["wireless", "trackpad", "noise"].contains(w[0]) ? path.replacingOccurrences(of: "j813", with: mac.board.lowercased()) : path
       add += System.entry("vendor/" + path, data, mode: i.mode, label: i.label)
     }
     try? fm.removeItem(at: voice)

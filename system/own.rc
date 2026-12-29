@@ -8,6 +8,8 @@ on early-init
     write /proc/sys/kernel/printk 7
 
 on init
+    # No sleep before own-sleep.sh watches over it. It gives this back itself
+    write /sys/power/wake_lock own-sleep
     start logd
     symlink /sdcard /mnt/sdcard
 
@@ -26,7 +28,18 @@ on shutdown
 
 on boot
     setprop vendor.powerhal.init 1
-    setprop vendor.thermal.link_ready 1
+
+# Google's own list starts this one twice, and Android then waits five seconds for the second start
+on property:vendor.thermal.link_ready=1
+    start vendor.thermal-hal
+
+service vendor.thermal-hal /vendor/bin/hw/android.hardware.thermal-service.desktop
+    class hal
+    user system
+    group system
+    priority -10
+    file /dev/kmsg w
+    disabled
 
 on init
     start own-log
@@ -128,6 +141,17 @@ service own-speaker /vendor/bin/own-speaker --params /vendor/etc/own/speaker.sgv
     priority -19
     oom_score_adjust -1000
     task_profiles ProcessCapacityMax MaxPerformance
+    seclabel u:r:shell:s0
+
+# The effects of the camera, see own-effects.sh
+on property:init.svc.vendor.camera.provider-usb=running
+    restart own-effects
+
+service own-effects /system/bin/sh /vendor/bin/own-effects.sh
+    disabled
+    oneshot
+    user root
+    group root system log
     seclabel u:r:shell:s0
 
 service own-sleep /system/bin/sh /vendor/bin/own-sleep.sh

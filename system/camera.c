@@ -25,6 +25,7 @@ static char node[32];
 #define OWN "/dev/own-camera"
 static struct { unsigned char *at; size_t len; } buffer[BUFFERS];
 static uint32_t stride, width, height;	/* Of the picture that comes from the image processor */
+static int hd;	/* Its colours follow the rules for HD video. Otherwise those for SD */
 static int zoom = 100;	/* In percent, from the app My Mac */
 static unsigned char *out;	/* The picture on its way: HEAD bytes, then YUYV */
 static size_t out_size, out_len, out_at;
@@ -162,6 +163,7 @@ static int start(void)
 	if (ioctl(fd, VIDIOC_S_FMT, &f) || f.fmt.pix.pixelformat != V4L2_PIX_FMT_NV12 || (int)f.fmt.pix.width != w || (int)f.fmt.pix.height != h)
 		goto bad;
 	stride = f.fmt.pix.bytesperline;
+	hd = f.fmt.pix.ycbcr_enc == V4L2_YCBCR_ENC_709;
 	width = w;
 	height = h;
 	p.parm.capture.timeperframe.numerator = 1;
@@ -222,6 +224,26 @@ static void closer(const unsigned char *in, int w, int h)
 	}
 }
 
+/*
+ * The image processor makes video: black is 16, white is 235, and the colours are those of HD (BT.709). Android reads every USB
+ * camera like a photo: 0 to 255, with the colours of a JPEG (BT.601). Without this the picture looks pale. In parts of 8192.
+ */
+static void colors(unsigned char *restrict o, int pairs)
+{
+	const int yu = hd ? 947 : 0, yv = hd ? 1829 : 0, uu = hd ? 9231 : 9326, uv = hd ? -1032 : 0, vu = hd ? -676 : 0, vv = hd ? 9171 : 9326, half = 4096;
+#define BYTE(v) ({ int r = (v) >> 13; r < 0 ? 0 : r > 255 ? 255 : r; })
+#pragma clang loop vectorize(enable) interleave(enable)
+	for (int i = 0; i < pairs; i++) {
+		int u = o[4 * i + 1] - 128, v = o[4 * i + 3] - 128, more = yu * u + yv * v + half;
+		int a = (o[4 * i] - 16) * 9539 + more, b = (o[4 * i + 2] - 16) * 9539 + more;
+		int cu = uu * u + uv * v + half + (128 << 13), cv = vu * u + vv * v + half + (128 << 13);
+		o[4 * i] = BYTE(a);
+		o[4 * i + 1] = BYTE(cu);
+		o[4 * i + 2] = BYTE(b);
+		o[4 * i + 3] = BYTE(cv);
+	}
+}
+
 /* NV12 to YUYV: both lines of a pair share their colours */
 static void picture(const unsigned char *in)
 {
@@ -243,6 +265,8 @@ static void picture(const unsigned char *in)
 			o[2 * x + 1] = c[x];
 		}
 	}
+	for (int y = 0; y < h; y++)
+		colors(out + HEAD + y * w * 2, w / 2);
 	out_len = HEAD + w * h * 2;
 	out_at = 0;
 	frames++;
