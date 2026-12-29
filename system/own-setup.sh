@@ -17,7 +17,7 @@ if [ ! -e /data/vendor/own-light ]; then	# The first time: on, half way. Android
 		: > /data/vendor/own-light
 	done
 fi
-(sleep 45; sh /vendor/bin/own-gpu.sh test; sleep 90; sh /vendor/bin/own-gpu.sh ok) &	# The new drivers come first, five seconds each
+(sleep 30; sh /vendor/bin/own-gpu.sh ok; sleep 15; sh /vendor/bin/own-gpu.sh test) &
 sleep 5
 echo "add 00000000-0000-4000-8000-000000000001 HACKBOOK=1" > /sys/class/mem/null/uevent
 

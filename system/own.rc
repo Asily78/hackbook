@@ -21,6 +21,9 @@ on post-fs
 on late-fs
     exec u:r:shell:s0 root root shell graphics log -- /system/bin/sh /vendor/bin/own-gpu.sh choose
 
+on shutdown
+    exec u:r:shell:s0 root root shell log -- /system/bin/sh /vendor/bin/own-end.sh
+
 on boot
     setprop vendor.powerhal.init 1
     setprop vendor.thermal.link_ready 1

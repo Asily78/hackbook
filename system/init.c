@@ -401,7 +401,7 @@ static void answer(const char *node, char c)
 	close(fd);
 }
 
-/* early: only what ran at an earlier start, before Android asks for it */
+/* early: only what ran at an earlier start and the GPU, before Android asks for it */
 static void trial(const char *node, int early)
 {
 	static int done;
@@ -415,7 +415,7 @@ static void trial(const char *node, int early)
 				group[i].fails = 0, keep(fd);
 			continue;
 		}
-		if (early && !screen(i) && (!group[i].good || group[i].fails))
+		if (early && !screen(i) && (group[i].fails || (!group[i].good && strcmp(group[i].name, "graphics"))))	/* The GPU also at the very first start, so that the desktop has it at once */
 			continue;
 		if (!early && screen(i)) {
 			int fails = group[i].fails;

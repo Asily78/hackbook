@@ -615,7 +615,7 @@ public final class Main extends Activity {
 			buttons.addView(look.button("Turn off", false, () -> answer("touch", "off", "The next start is without Touch ID.")));
 			c.addView(buttons);
 		} else {
-			title(c, "Touch ID (experimental)", "Nobody has tried this on a real Mac yet. The Secure Enclave keeps your fingers in one store for every system on this Mac. When you turn this on, Hackbook writes to that store, also to a record that was there before, and this cannot be taken back. "
+			title(c, "Touch ID (experimental)", "This is new and has been tried on one Mac so far. The Secure Enclave keeps your fingers in one store for every system on this Mac. When you turn this on, Hackbook writes to that store, also to a record that was there before, and this cannot be taken back. "
 				+ "Touch ID in macOS should go on working, but it may ask you to add your fingers again. Have your Mac password at hand.");
 			buttons.addView(look.button("Turn on at the next start", false, () -> answer("touch", "on", "Restart when you are ready. Then add a finger here.")));
 			c.addView(buttons);

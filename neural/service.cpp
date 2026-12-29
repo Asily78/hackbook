@@ -510,7 +510,8 @@ std::string property(const char *name)
 	const std::string id = std::string(u.version) + " " + std::to_string(sum);
 	__system_property_set("vendor.own.neural", "waiting");
 	auto answer = [&](char c) { return send(way, &c, 1, MSG_NOSIGNAL) == 1; };
-	auto leave_out = [&](char c) { answer(c), __system_property_set("vendor.own.neural", "off"), _exit(0); };
+	auto keep_state = [&](const char *s) { keep_text("/metadata/own-chips/apps.log", s); };	// For a look from macOS
+	auto leave_out = [&](char c) { keep_state(c == 'n' ? "no engine\n" : "left out\n"), answer(c), __system_property_set("vendor.own.neural", "off"), _exit(0); };
 	int tries = 0;
 	mkdir(DIR_, 0700);
 #ifndef PRETEND
@@ -530,8 +531,8 @@ std::string property(const char *name)
 	for (char c; recv(way, &c, 1, 0) == 1;) {
 		if (c == 't') keep_text(TRIES, std::to_string(tries + 1) + "\n" + id);
 		else unlink(TRIES), tries = 0;
-		if (c == 'g') keep_text(GOOD, id), __system_property_set("vendor.own.neural", "on");
-		if (c == 'b') unlink(GOOD), __system_property_set("vendor.own.neural", "off");
+		if (c == 'g') keep_state("on\n"), keep_text(GOOD, id), __system_property_set("vendor.own.neural", "on");
+		if (c == 'b') keep_state("wrong or no answer\n"), unlink(GOOD), __system_property_set("vendor.own.neural", "off");
 		if (c == 't') answer('k');
 	}
 	unlink(TRIES);	// The service has ended, but the Mac goes on

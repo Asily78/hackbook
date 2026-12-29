@@ -10,11 +10,11 @@ TRY = {"temperature": ["macsmc_hwmon"], "wifi": ["apple_centauri"], "bluetooth":
 	"sound": ["apple_admac", "aop", "snd_soc_cs42l84", "snd_soc_t8152_aop_audio", "snd_soc_macaudio"],
 	"speakers": ["snd_soc_tas2764"],	# The amplifiers. The kernel keeps them at their floor until own-speaker asks
 	"camera": ["apple_isp"],
-	"graphics": ["drm_aurora"],
 	"video": ["apple_avd"],	# H.264, HEVC, VP9 and AV1
 	"neural": ["ane_t6021"],	# The Neural Engine. It starts when a program comes, and rests otherwise
 	"fingerprint": ["apple_sep"],	# The first step to Touch ID: says hello to the Secure Enclave and only reads, see kernel/patches/0007
 	"monitors": ["mux_apple_display_crossbar"],	# Monitors on the USB-C ports. The display driver does the rest, see ports() in init.c
+	"graphics": ["drm_aurora"],	# Right after the display, before Android draws
 	"display": ["appledrm"]}	# Brightness, and a dark panel when the Mac sleeps. init.c has its own rules for it
 if os.environ.get("QEMU"): TRY["wifi"], TRY["bluetooth"] = ["mac80211_hwsim"], ["hci_vhci"]; TRY["sound"], TRY["speakers"] = [], []; TRY["monitors"] = []; TRY["display"], TRY["fingerprint"], TRY["temperature"], TRY["camera"], TRY["video"], TRY["neural"] = ["blowfish_generic"], ["md4"], ["libdes"], ["vivid", "des_generic"], ["visl"], []	# Radios that are not there, to test Android's side, and a stand-in for the rules of the display driver
 WAIT = {n for g in TRY.values() for n in g} | {"snd_aloop", "dcp_fabric_core", "ane_fw_pages", "ane_h16_hwx", "ane_h16_load", "ane_h16_preload", "ane_h16_program"}

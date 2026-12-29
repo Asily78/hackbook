@@ -101,8 +101,8 @@ add("bin/own-sleep.sh", (HERE / "own-sleep.sh").read_bytes(), "vendor_shell_exec
 import hashlib
 g = (O / "gpu/vulkan.aurora.so").read_bytes(); add("lib64/hw/vulkan.aurora.so", g, "same_process_hal_file")	# The GPU of this Mac, see own-gpu.sh
 add("bin/own-gpu-test", (O / "gpu/test").read_bytes(), "vendor_shell_exec", 0o755); gpu = (HERE / "own-gpu.sh").read_text()
-if os.environ.get("QEMU"): gpu = gpu.replace("vulkan.aurora.so", "vulkan.pastel.so 0x333").replace("*aurora*|*agx*", "*").replace("v=aurora", "v=pastel; say passed")	# No such GPU there. The way is the same
-add("bin/own-gpu.sh", gpu.encode(), "vendor_shell_exec", 0o755)
+if os.environ.get("QEMU"): gpu = gpu.replace("vulkan.aurora.so", "vulkan.pastel.so 0x333").replace("*aurora*|*agx*", "*").replace("v=aurora", "v=pastel; say passed").replace("= aurora ]", "= pastel ]")	# No such GPU there. The way is the same
+add("bin/own-gpu.sh", gpu.encode(), "vendor_shell_exec", 0o755); add("bin/own-end.sh", (HERE / "own-end.sh").read_bytes(), "vendor_shell_exec", 0o755)
 add("etc/own/gpu-id", hashlib.sha256(g + (R / "out/drivers/gpu/drm/aurora/drm_aurora.ko").read_bytes()).hexdigest()[:16] + "\n")
 for n in ("compute-0", "level-1", "version-1_3"):
     add(f"etc/permissions/android.hardware.vulkan.{n}.xml", (P / f"etc/permissions/android.hardware.vulkan.{n}.prebuilt.xml").read_bytes())

@@ -20,7 +20,7 @@ I have it running on one Mac, a 13-inch MacBook Air with macOS 27.3 beta (26C503
 
 The driver for USB-C monitors is off until you turn it on in My Mac. A driver that stops the Mac twice is left out from then on.
 
-Touch ID has not been tried on a real Mac yet. The Secure Enclave keeps the fingers of every system on the Mac in one store. If you turn it on, Hackbook writes to that store, and this cannot be taken back. While it is off, nothing is written.
+Touch ID is new and has been tried on one Mac so far, where it also kept working in macOS. The Secure Enclave keeps the fingers of every system on the Mac in one store. If you turn it on, Hackbook writes to that store, and this cannot be taken back. While it is off, nothing is written.
 
 SELinux only reports and does not block, and the keys for your files are kept in software. Don't use it for anything that needs strong protection.
 

@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # The GPU draws only after it has proven itself: first a picture for a test, then the desktop, in the same start. Whatever goes
 # wrong, the desktop is drawn without the GPU.
+# A normal end of a start never counts against it, see own-end.sh.
 # start: when the display is taken over. choose: before the desktop, as soon as Android gives out memory for pictures. test: Android runs and the test before did not pass. ok: it ran for a while with the GPU
 D=/metadata/own-gpu; T="/vendor/bin/own-gpu-test /vendor/lib64/hw/vulkan.aurora.so"; now=$(cat /vendor/etc/own/gpu-id)
 say() { echo "<4>hackbook: graphics: $*" > /dev/kmsg; }
@@ -19,6 +20,7 @@ try() {	# The test picture. A Mac that stops here counts, and is not asked a thi
 	rm -f $D/tries; : > $D/good; sync
 }
 [ "$(cat $D/id 2>/dev/null)" = "$now" ] || { rm -f $D/good $D/tries $D/tests; echo "$now" > $D/id; }	# Another driver, another trial
+[ "$(cat $D/way 2>/dev/null)" = 2 ] || { rm -f $D/tries $D/tests; echo 2 > $D/way; }	# Before, a quick restart counted as a stop
 case $1 in
 start)
 	# A display driver that takes over from the start firmware does it now, before anything draws. See trial() in init.c
@@ -46,7 +48,7 @@ choose)
 		for i in $(seq 1 40); do node && break; sleep 0.2; done
 		if node; then v=aurora; else rm -f $D/tries; say "the GPU did not show up"; fi
 	elif [ -e $D/good ]; then
-		say "left out, two starts with it did not last"
+		say "left out, two starts with it did not last. The next start tries it again"; echo 1 > $D/tries; sync
 	fi
 	say "drawing with $v"
 	setprop ro.hardware.vulkan $v

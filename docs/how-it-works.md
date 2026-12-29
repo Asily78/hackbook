@@ -29,7 +29,7 @@ Monitors on USB-C stay off until you turn them on in My Mac, and need the displa
 
 ## The graphics
 
-At the first start our driver draws a few small test pictures before Android draws anything. If every pixel is right, the GPU draws the desktop from then on. If not, SwiftShader does it on the processor. When the driver or the kernel module changes, the test runs again.
+At the first start our driver draws a few small test pictures before Android draws anything. If every pixel is right, the GPU draws the desktop from then on. If not, SwiftShader does it on the processor. When the driver or the kernel module changes, the test runs again. After two starts that ended with a frozen Mac, one start goes without the GPU. A normal restart never counts.
 
 ## The two sizes
 
@@ -47,7 +47,7 @@ If Setup cannot read the values of your speakers, they stay off. Headphones do n
 
 The Secure Enclave takes the picture of a finger, compares it and keeps it. [`own-finger`](../finger) only hears whether it was one of yours, and tells Android. It unlocks the screen, but not the keys of apps.
 
-The enclave has one store for every system on the Mac. Adding a finger writes to it, also to a record that macOS made, and that cannot be taken back. So Touch ID is off, and the kernel refuses every write, until you turn it on in My Mac. It has only run with a pretend reader so far.
+The enclave has one store for every system on the Mac. Adding a finger writes to it, also to a record that macOS made, and that cannot be taken back. So Touch ID is off, and the kernel refuses every write, until you turn it on in My Mac. It has been tried on one Mac so far, and Touch ID in macOS went on working there.
 
 ## The camera
 
