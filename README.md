@@ -22,7 +22,7 @@ The driver for USB-C monitors is off until you turn it on in My Mac. A driver th
 
 Touch ID is new and has been tried on one Mac so far, where it also kept working in macOS. The Secure Enclave keeps the fingers of every system on the Mac in one store. If you turn it on, Hackbook writes to that store, and this cannot be taken back. While it is off, nothing is written.
 
-SELinux only reports and does not block, and the keys for your files are kept in software. Don't use it for anything that needs strong protection.
+Android's rules for apps (SELinux) are off until you turn them on in My Mac, and then they count for apps only. The keys for your files are kept in software. Don't use it for anything that needs strong protection.
 
 ## Installing
 
@@ -46,6 +46,8 @@ GooglebookOS is not open source, and Google's terms do not allow it on other com
 ## The code
 
 [How it works](docs/how-it-works.md) explains the disk, the start and the drivers. [Building](docs/building.md) has the tools and the tests. The installer is in `setup`, My Mac in `mymac`, the start and the services in `system`, and the patches for Linux and Mesa in `kernel` and `graphics`.
+
+Did you try it on a 15-inch MacBook Air? [This form](https://github.com/Asily78/hackbook/issues/new?template=macbook-air-15.yml) has a short list to go through.
 
 If something breaks, open Last start report in Setup and add it to an [issue](https://github.com/Asily78/hackbook/issues). Take out network names and addresses first.
 

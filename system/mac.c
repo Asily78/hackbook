@@ -6,6 +6,7 @@
 #include "sha.h"
 #define APP "io.github.asily78.mymac "
 #define KEPT "/data/vendor/own-mac"
+#define SLEEP "/metadata/own-sleep"	/* See own-sleep.sh */
 
 static char text[8192];
 
@@ -117,6 +118,16 @@ static void battery(int to)
 	}
 	if (d)
 		closedir(d);
+}
+
+/* What the last long sleep cost, and how deep sleep is: - when it was never tried */
+static void asleep(int to)
+{
+	char v[80];
+	if (get(SLEEP "/last", v, sizeof v) > 0)
+		dprintf(to, "sleep.last %s\n", v);
+	if (get("/sys/power/mem_sleep", v, sizeof v) > 0 && strstr(v, "deep"))
+		dprintf(to, "sleep.deep %s\n", get(SLEEP "/deep", v, sizeof v) > 0 ? v : "-");
 }
 
 static void processor(int to)
@@ -292,8 +303,11 @@ static int speed(const char *v)	/* save, normal or full */
 static const struct { const char *name, *values; } known[] = {	/* What may be asked for. Nothing else gets through */
 	{"keys", " media standard "}, {"command", " command option "}, {"click", " normal light firm "}, {"limit", " 80 100 "},
 	{"speed", " save normal full "}, {"light", " up down "}, {"display", " keep try off "}, {"monitors", " keep try off "},
-	{"zoom", " 100 125 150 200 300 "}, {"touch", " on off "},
+	{"zoom", " 100 125 150 200 300 "}, {"touch", " on off "}, {"deep", " try off "}, {"protect", " on off "},
 };
+
+static void run(const char *a, const char *b, const char *c, const char *d);
+static int early;	/* While what was chosen earlier is set again */
 
 static int set(const char *name, const char *v)
 {
@@ -315,6 +329,16 @@ static int set(const char *name, const char *v)
 	}
 	if (!strcmp(name, "touch"))
 		return put("/sys/class/mem/null/uevent", v[1] == 'n' ? "add 00000000-0000-4000-8000-000000000002 HACKBOOK=8" : "add 00000000-0000-4000-8000-000000000002 HACKBOOK=9");
+	if (!strcmp(name, "deep")) {	/* own-sleep.sh looks every two seconds */
+		int fd = *v == 't' ? open(SLEEP "/deep", O_WRONLY | O_CREAT | O_TRUNC, 0600) : -1, done = fd >= 0 && write(fd, "try\n", 4) == 4;
+		if (fd >= 0)
+			close(fd);
+		return *v == 't' ? done : !unlink(SLEEP "/deep");
+	}
+	if (!strcmp(name, "protect")) {	/* own-protect.sh. At a start it waits for the desktop, so it runs beside */
+		run("/system/bin/sh", "/vendor/bin/own-protect.sh", early && *v == 'o' && v[1] == 'n' ? "start" : v, NULL);
+		return early || (get("/sys/fs/selinux/enforce", s, sizeof s) > 0 && *s == '1') == (v[1] == 'n');
+	}
 	if (!strcmp(name, "zoom"))
 		return 1;	/* own-camera reads what is kept */
 	int done = 0;
@@ -353,7 +377,7 @@ static void change(int to, char *name)
 		return;
 	}
 	int done = set(name, v);
-	if (done && strcmp(name, "light") && strcmp(name, "display") && strcmp(name, "monitors")) {
+	if (done && strcmp(name, "light") && strcmp(name, "display") && strcmp(name, "monitors") && strcmp(name, "deep")) {
 		path(p, sizeof p, name);
 		int fd = open(p, O_WRONLY | O_CREAT | O_TRUNC, 0600);
 		if (fd >= 0) {
@@ -552,6 +576,7 @@ int main(void)
 	if (!fork())
 		keep(), _exit(0);
 	if (!fork()) {	/* What was chosen earlier. A driver may still be on its way */
+		early = 1;
 		for (unsigned i = 0; i < sizeof known / sizeof *known; i++) {
 			path(p, sizeof p, known[i].name);
 			if (get(p, v, sizeof v) > 0 && allowed(known[i].name, v))
@@ -581,7 +606,7 @@ int main(void)
 		if (end)
 			*end++ = 0;
 		if (!strcmp(text, "get")) {
-			battery(c), warmth(c), processor(c), drivers(c), updates(c);
+			battery(c), asleep(c), warmth(c), processor(c), drivers(c), updates(c);
 			for (unsigned i = 0; i < sizeof known / sizeof *known; i++) {
 				path(p, sizeof p, known[i].name);
 				if (get(p, v, sizeof v) > 0)

@@ -148,6 +148,13 @@ public final class Main extends Activity {
 		return number(name) > 0;
 	}
 
+	/** The level that Android shows in its status bar, so that both always say the same. -1 without a battery */
+	private long charge() {
+		android.content.Intent i = registerReceiver(null, new android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED));
+		int level = i == null ? -1 : i.getIntExtra("level", -1), of = i == null ? 0 : i.getIntExtra("scale", 0);
+		return level < 0 || of <= 0 || number("battery.capacity") < 0 ? -1 : Math.round(100. * level / of);
+	}
+
 	// The frame: a navigation rail and one page
 
 	private void build() {
@@ -294,7 +301,7 @@ public final class Main extends Activity {
 
 		LinearLayout a = pair(), b = pair();
 		tile(a, R.drawable.battery, "Battery", (ring, big, small) -> {
-			long n = number("battery.capacity");
+			long n = charge();
 			ring.set(n / 100f);
 			change(big, n < 0 ? "–" : n + "%");
 			change(small, n < 0 ? "Not found" : now.getOrDefault("battery.status", ""));
@@ -430,7 +437,10 @@ public final class Main extends Activity {
 					askedPorts = now;
 				else if (name.equals("touch"))
 					askedFinger = now;
-				else
+				else if (name.equals("deep")) {
+					askedDeep = now;
+					ui.postDelayed(() -> { askedDeep = null; fill(); ask(); }, 90000);
+				} else
 					asked = now;
 				fill();
 				ask();
@@ -544,7 +554,7 @@ public final class Main extends Activity {
 		l.addView(t, look.share(1));
 		c.addView(l);
 		parts.add(m -> {
-			long n = number("battery.capacity"), full = number("battery.charge_full"), made = number("battery.charge_full_design");
+			long n = charge(), full = number("battery.charge_full"), made = number("battery.charge_full_design");
 			ring.set(n / 100f);
 			change(big, n < 0 ? "–" : n + "%");
 			long left = number("battery.time_to_empty_now"), until = number("battery.time_to_full_now");
@@ -559,11 +569,38 @@ public final class Main extends Activity {
 				b.append("\n").append(number("battery.cycle_count")).append(" charge cycles");
 			if (number("battery.temp") > 0)
 				b.append("\n").append(number("battery.temp") / 10).append(" °C");
+			String[] last = now.getOrDefault("sleep.last", "").split(" ");	// Seconds, tenths of a percent, light or deep
+			if (last.length == 3)
+				b.append("\nLast sleep: ").append(Integer.parseInt(last[1]) / 10.).append("% in ").append(Long.parseLong(last[0]) / 3600).append(" h ").append(Long.parseLong(last[0]) / 60 % 60).append(" min");
 			change(more, b.toString().trim());
 		});
 		c = card();
 		toggle(c, "Stop charging at 80%", "The battery ages more slowly", "limit", "80", "100");
 		choice("Speed", "Save power keeps the processor at 60% of its speed. Full speed keeps it awake, for games on the charger.", "speed", new String[] {"save", "normal", "full"}, new String[] {"Save power", "Automatic", "Full speed"}, "normal");
+		deep();
+	}
+
+	private String askedDeep;
+
+	private void deep() {
+		String state = now.get("sleep.deep");
+		if (state == null)
+			return;
+		LinearLayout c = card(), buttons = look.row();
+		buttons.setPadding(0, look.px(16), 0, 0);
+		if (askedDeep != null) {
+			title(c, askedDeep, null);
+			return;
+		}
+		if (state.equals("yes")) {
+			title(c, "Deep sleep is on", "Nearly everything is off while the Mac sleeps.");
+			buttons.addView(look.button("Use light sleep", false, () -> answer("deep", "off", "Light sleep is on.")));
+		} else {
+			title(c, "Deep sleep", (state.equals("failed") ? "This Mac did not come back from it, so it uses light sleep." : state.equals("refused") ? "The last try did not start, so the Mac uses light sleep." : "Uses less battery than light sleep.") +
+				" The test takes about a minute: the screen goes dark and comes back by itself. If it is still dark after two minutes, hold the power button until the Mac turns off and start it again. Save your work first.");
+			buttons.addView(look.button(state.equals("-") ? "Test it now" : "Test it again", false, () -> answer("deep", "try", "The screen goes dark in a moment.")));
+		}
+		c.addView(buttons);
 	}
 
 	// Drivers
@@ -587,6 +624,8 @@ public final class Main extends Activity {
 		driver(c, "Touch ID", "driver.touch", () -> on("driver.touch") ? "Ready" : on("touch.sensor") ? "Off, see below" : "Not found");
 		driver(c, "USB-C monitors", "driver.monitors", () -> number("driver.monitors") > 1 ? "Connected" : on("driver.monitors") ? "Ready" : "Off, see Display");
 		finger();
+		c = card();
+		toggle(c, "Android's rules for apps", "Keeps every app inside what Android allows it (SELinux). New on this Mac: turn it off if an app stops working.", "protect", "on", "off");
 		c = card();
 		title(c, "Test video and the Neural Engine", "Gives both real work and shows above how fast they are");
 		LinearLayout b = look.row();

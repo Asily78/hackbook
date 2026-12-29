@@ -1,0 +1,187 @@
+Deep sleep of the M5 MacBook Airs: what the upstream kernel has learned since our base.
+
+The other always-on processor is told about the sleep, the trackpad's actuator goes back to its own control, the power
+manager's memory is kept, and the rail mask is written before the last step. Upstream pull requests 8907, 8918 and 8947 of
+aurora-silicon/linux, all run there on this Mac. Without their tests.
+
+--- a/Documentation/devicetree/bindings/soc/apple/apple,aop2.yaml
++++ b/Documentation/devicetree/bindings/soc/apple/apple,aop2.yaml
+@@ -11,10 +11,10 @@
+ 
+ description: |
+   Secondary always-on processor register banks and transport interrupts.
+-  The processor uses a distinct stream in the primary AOP DART. On T6050 the
+-  host starts the processor and talks to it over its RTKit mailbox; the node
+-  then has the ASC wrapper's registers and the mailbox provider, which has
+-  the transport interrupts.
++  The processor uses a distinct stream in the primary AOP DART. On T6050 and
++  T8142 the host starts the processor and talks to it over its RTKit mailbox;
++  the node then has the ASC wrapper's registers and the mailbox provider,
++  which has the transport interrupts.
+ 
+ properties:
+   compatible:
+@@ -23,6 +23,7 @@
+           - enum:
+               - apple,t6050-aop2
+               - apple,t8140-aop2
++              - apple,t8142-aop2
+           - const: apple,aop2
+ 
+   reg:
+@@ -134,7 +135,9 @@
+       properties:
+         compatible:
+           contains:
+-            const: apple,t6050-aop2
++            enum:
++              - apple,t6050-aop2
++              - apple,t8142-aop2
+       required:
+         - mboxes
+     then:
+--- a/arch/arm64/boot/dts/apple/t8142-j813-j815-sleep.dtsi
++++ b/arch/arm64/boot/dts/apple/t8142-j813-j815-sleep.dtsi
+@@ -163,3 +163,54 @@
+ &hpm1 {
+ 	apple,sleep-ssps;
+ };
++
++&smc {
++	/* VDD_CIO: bit 8 applies the mask; t8142_lower_io lowers ATC0 and ATC1. */
++	apple,sleep-pmvc = <0x100>;
++};
++
++/*
++ * Feature report 0x21 0x00 returns the trackpad actuator to device-controlled
++ * mode before MTP enters HOST_STATE_SLEEP (matching T6030, T6031 and T6050).
++ */
++&mtp_hid {
++	actuator {
++		apple,sleep-report = /bits/ 8 <0x21 0x00>;
++	};
++};
++
++/*
++ * AOP2 (ADT /arm-io/aop2, reg 0x181600000 + arm-io 0x210000000 = 0x391600000,
++ * IRQs 498-501, dart-aop stream 16 vm-base-16 0x10040000000 vm-size-16
++ * 0x2000000000): started so the host can idle it before AOP on deep sleep,
++ * matching T6050.
++ */
++&{/soc} {
++	aop2_mbox: mailbox@391608000 {
++		compatible = "apple,t8142-asc-mailbox", "apple,asc-mailbox-v4";
++		reg = <0x3 0x91608000 0x0 0x4000>;
++		interrupt-parent = <&aic>;
++		interrupts = <AIC_IRQ 498 IRQ_TYPE_LEVEL_HIGH>,
++			     <AIC_IRQ 499 IRQ_TYPE_LEVEL_HIGH>,
++			     <AIC_IRQ 500 IRQ_TYPE_LEVEL_HIGH>,
++			     <AIC_IRQ 501 IRQ_TYPE_LEVEL_HIGH>;
++		interrupt-names = "send-empty", "send-not-empty",
++				  "recv-empty", "recv-not-empty";
++		#mbox-cells = <0>;
++	};
++
++	aop2: aop@391600000 {
++		compatible = "apple,t8142-aop2", "apple,aop2";
++		reg = <0x3 0x91600000 0x0 0x4000>;
++		reg-names = "asc";
++		mboxes = <&aop2_mbox>;
++		mbox-names = "mbox";
++		iommus = <&aop_dart 16>;
++		apple,dma-range = <0x110 0x0 0x10 0x0>;
++		apple,init-arg = <0x100>;
++		apple,sleep-message = <0x0 0x4 0x2>;
++		apple,wake-message = <0x0 0x4 0x4>;
++		apple,open-endpoints = <0x20 0x2c 0x22 0x21 0x23 0x24>;
++		apple,sleep-endpoints = <0x22 0x20 0x2c 0x21 0x23 0x24>;
++	};
++};
+--- a/drivers/mfd/macsmc.c
++++ b/drivers/mfd/macsmc.c
+@@ -1724,6 +1724,9 @@
+ 	u64 msg;
+ 	int ret;
+ 
++	if (IS_ENABLED(CONFIG_MFD_MACSMC_KUNIT_TEST))
++		KUNIT_STATIC_STUB_REDIRECT(apple_smc_saved_write, smc, key, buf, size);
++
+ 	/* The suspend task already owns this mutex; never acquire it here. */
+ 	lockdep_assert_held(&smc->mutex);
+ 	if (!smc->saved_scope || smc->atomic_mode || smc->ap_notified ||
+@@ -2097,17 +2100,19 @@
+ 	if (ret)
+ 		goto out;
+ 	/*
+-	 * Gen 1: WKTP between slpw and slpa. T8103's SMC has no pmVC; T6000's takes it
+-	 * before WKTP (apple,sleep-pmvc).
++	 * pmVC (VDD_CIO rail mask, apple,sleep-pmvc) precedes WKTP and slpa on
++	 * both gen-1 (T6000) and deferred-notice M5 (T8142) platforms.
+ 	 */
++	if (smc->sleep_pmvc_set) {
++		ret = apple_smc_saved_write_u32(smc, SMC_KEY_PMVC, smc->sleep_pmvc);
++		if (ret)
++			goto out;
++		smc->sleep_pmvc_written = true;
++	}
++	/* Gen 1: WKTP between slpw and slpa. */
+ 	if (apple_sleep_smc_gen1_keys()) {
+ 		u8 wktp = 2;
+ 
+-		if (smc->sleep_pmvc_set) {
+-			ret = apple_smc_saved_write_u32(smc, SMC_KEY(pmVC), smc->sleep_pmvc);
+-			if (ret)
+-				goto out;
+-		}
+ 		ret = apple_smc_saved_write(smc, SMC_KEY(WKTP), &wktp, sizeof(wktp));
+ 		if (ret)
+ 			goto out;
+--- a/drivers/soc/apple/pmp.rs
++++ b/drivers/soc/apple/pmp.rs
+@@ -1374,9 +1374,15 @@
+ /// T8142: the DART window starts at 1 TiB as on T8140. Its registry-v2
+ /// firmware starts endpoint 7 and takes its 8 KiB buffer before it
+ /// acknowledges the IOP power state.
++/// Prefer the boot loader's `apple,sram-keep`. Otherwise read the data offset
++/// from the SRAM header (0x3c000 on 26.x, 0x3d000 on 27.2) and keep the
++/// 0x6f000-byte 27.2 data segment (which also covers 26.x's 0x6e000-byte
++/// segment within the 0xd0000-byte SRAM).
+ const HW_CFG_T8142: PmpHwConfig = PmpHwConfig {
+     dma_mask: Some(DmaMask::new::<42>()),
+     coreanalytics: Ep7::Always,
++    sram_backup: Some((0, 0x6f000)),
++    sram_backup_data: true,
+     ..HW_CFG_DEFAULT
+ };
+ 
+--- a/drivers/soc/apple/t6050-aop.c
++++ b/drivers/soc/apple/t6050-aop.c
+@@ -771,13 +771,19 @@
+ 	.suspend_late = pm_sleep_ptr(t6050_aop_suspend_late),
+ };
+ 
++static const struct of_device_id t6050_aop_primary_match[] = {
++	{ .compatible = "apple,t6050-aop" },
++	{ .compatible = "apple,t8142-aop" },
++	{}
++};
++
+ /* AOP2 becomes a consumer of AOP (the Rust apple_aop driver's device) for the PM core's order. */
+ static void t6050_aop_order_before_aop(struct t6050_aop *aop)
+ {
+ 	struct device_node *np;
+ 	struct platform_device *aop_pdev = NULL;
+ 
+-	for_each_compatible_node(np, NULL, "apple,t6050-aop") {
++	for_each_matching_node(np, t6050_aop_primary_match) {
+ 		if (!of_device_is_available(np))
+ 			continue;
+ 		aop_pdev = of_find_device_by_node(np);
+@@ -912,6 +918,7 @@
+ static const struct of_device_id t6050_aop_of_match[] = {
+ 	/* AOP itself is the Rust apple_aop driver's (its setup port); AOP2 stays here. */
+ 	{ .compatible = "apple,t6050-aop2" },
++	{ .compatible = "apple,t8142-aop2" },
+ 	{}
+ };
+ 

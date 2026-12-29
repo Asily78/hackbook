@@ -79,4 +79,4 @@ The partition has two places for updates. A new one goes to the place that is no
 
 ## Security
 
-Compared with a real Googlebook, some protection is missing. SELinux only reports and does not block. The keys that protect your files are kept in software, not in a security chip. Google's check of the system at startup does not cover our changes. Do not use this for anything that needs strong protection.
+Compared with a real Googlebook, some protection is missing. SELinux only reports at first, because Google's rules were made for another computer. A switch in My Mac puts the rules together again with [our additions](../system/own-protect.sh) and loads them. They count for apps then, while the system's own programs still only report. A restart always begins without them, and they are switched off again if the desktop does not last. The keys that protect your files are kept in software, not in a security chip. Google's check of the system at startup does not cover our changes. Do not use this for anything that needs strong protection.

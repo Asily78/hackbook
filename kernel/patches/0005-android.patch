@@ -49,8 +49,8 @@ diff --git a/security/selinux/selinuxfs.c b/security/selinux/selinuxfs.c
  		goto out;
  
 -	new_value = !!scan_value;
-+	/* enforcing=0 on the command line stays: this is a bring-up kernel */
-+	new_value = scan_value && selinux_enforcing_boot;
++	/* enforcing=0 on the command line stays when Android's init asks. 2 is our own, once the rules fit this Mac */
++	new_value = scan_value && (selinux_enforcing_boot || scan_value == 2);
  
  	old_value = enforcing_enabled();
  	if (new_value != old_value) {

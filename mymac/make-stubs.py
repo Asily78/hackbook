@@ -4,7 +4,7 @@ import re, sys
 from pathlib import Path
 to = Path(sys.argv[1])
 T = """
-android.content.Context abstract| final android.content.res.Resources getResources(); final int getColor(int i); <T> T getSystemService(Class<T> c); void startActivity(Intent i); public static final int MODE_PRIVATE = 0; SharedPreferences getSharedPreferences(String s, int m); android.content.pm.PackageManager getPackageManager(); String getPackageName(); java.io.File getCacheDir();
+android.content.Context abstract| Intent registerReceiver(BroadcastReceiver r, IntentFilter f); final android.content.res.Resources getResources(); final int getColor(int i); <T> T getSystemService(Class<T> c); void startActivity(Intent i); public static final int MODE_PRIVATE = 0; SharedPreferences getSharedPreferences(String s, int m); android.content.pm.PackageManager getPackageManager(); String getPackageName(); java.io.File getCacheDir();
 android.content.ContextWrapper extends Context|
 android.view.ContextThemeWrapper extends android.content.ContextWrapper|
 android.app.Activity extends android.view.ContextThemeWrapper| protected void onCreate(android.os.Bundle b); protected void onNewIntent(android.content.Intent i); protected void onSaveInstanceState(android.os.Bundle b); public void onConfigurationChanged(android.content.res.Configuration c); protected void onResume(); protected void onPause(); android.content.Intent getIntent(); void setContentView(android.view.View v); android.view.Window getWindow();
@@ -25,7 +25,8 @@ android.app.job.JobParameters|
 android.app.job.JobService abstract extends android.app.Service| abstract boolean onStartJob(JobParameters p) ; abstract boolean onStopJob(JobParameters p) ; final void jobFinished(JobParameters p, boolean b);
 android.app.job.JobScheduler abstract| void cancel(int i); JobInfo getPendingJob(int i); int schedule(JobInfo i);
 android.app.job.JobInfo| public static final int NETWORK_TYPE_ANY = 1; static class Builder { public Builder(int i, android.content.ComponentName c) { } public Builder setPeriodic(long l) { return this; } public Builder setRequiredNetworkType(int i) { return this; } public Builder setPersisted(boolean b) { return this; } public JobInfo build() { return null; } }
-android.content.Intent| Intent(String s); Intent(Context c, Class<?> k); Intent putExtra(String s, int i); int getIntExtra(String s, int d);
+android.content.IntentFilter| IntentFilter(String s);
+android.content.Intent| public static final String ACTION_BATTERY_CHANGED = "android.intent.action.BATTERY_CHANGED"; Intent(String s); Intent(Context c, Class<?> k); Intent putExtra(String s, int i); int getIntExtra(String s, int d);
 android.content.res.Configuration final| public int uiMode; public static final int UI_MODE_NIGHT_MASK = 48, UI_MODE_NIGHT_YES = 32;
 android.content.res.Resources| Configuration getConfiguration(); android.util.DisplayMetrics getDisplayMetrics();
 android.content.res.ColorStateList| static ColorStateList valueOf(int c);

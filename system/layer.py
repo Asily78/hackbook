@@ -108,6 +108,7 @@ add("lib64/hw/vulkan.pastel.so", (P / "lib64/hw/vulkan.pastel.so").read_bytes(),
 # The speakers behind their protection, with what macOS knows about the speakers of this Mac
 add("bin/own-speaker", (O / "speaker/own-speaker").read_bytes(), "vendor_shell_exec", 0o755); there("etc/own/speaker.sgv", "speakers")
 add("bin/own-sleep.sh", (HERE / "own-sleep.sh").read_bytes(), "vendor_shell_exec", 0o755)
+add("bin/own-protect.sh", (HERE / "own-protect.sh").read_bytes(), "vendor_shell_exec", 0o755)
 import hashlib
 g = (O / "gpu/vulkan.aurora.so").read_bytes(); add("lib64/hw/vulkan.aurora.so", g, "same_process_hal_file")	# The GPU of this Mac, see own-gpu.sh
 add("bin/own-gpu-test", (O / "gpu/test").read_bytes(), "vendor_shell_exec", 0o755); gpu = (HERE / "own-gpu.sh").read_text()
