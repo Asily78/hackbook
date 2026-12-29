@@ -223,3 +223,26 @@ fn damaged() {
         }
     }
 }
+
+#[test]
+fn a_crop_beyond_the_picture() {
+    use cros_codecs::codec::h264::parser::Sps;
+    let mut s = Sps { frame_mbs_only_flag: true, chroma_format_idc: 1, pic_width_in_mbs_minus1: 119, pic_height_in_map_units_minus1: 67, ..Default::default() };
+    let v = crate::h264::view(&s).unwrap();
+    assert_eq!((v.x, v.y, v.width, v.height), (0, 0, 1920, 1088));
+    (s.frame_cropping_flag, s.frame_crop_bottom_offset, s.frame_crop_left_offset) = (true, 4, 8);
+    let v = crate::h264::view(&s).unwrap();
+    assert_eq!((v.x, v.y, v.width, v.height), (16, 0, 1904, 1080));
+    for (left, right, top, bottom) in [(480, 480, 0, 0), (u32::MAX, 0, 0, 0), (0, u32::MAX, 0, 0), (1 << 31, 0, 0, 0), (0, 0, 500, 100), (0, 0, 0, 544), (600, 500, 0, 0)] {
+        (s.frame_crop_left_offset, s.frame_crop_right_offset, s.frame_crop_top_offset, s.frame_crop_bottom_offset) = (left, right, top, bottom);
+        assert!(crate::h264::view(&s).is_err(), "{left} {right} {top} {bottom}");
+    }
+}
+
+#[test]
+fn vp9_too_short_for_its_index() {
+    use crate::decoder::vp9_parser::Parser;
+    for data in [&[][..], &[0xc0], &[0xdf], &[0xc9, 0xc9], &[0xff; 8]] {
+        let _ = Parser::default().parse_chunk(data);
+    }
+}

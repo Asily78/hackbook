@@ -97,6 +97,14 @@ bool list(std::vector<Finger> &to, bool *taken)
 }
 }
 
+static bool writes()
+{
+	char c = 0;
+	const int fd = ::open("/sys/module/apple_sep/parameters/shared_writes", O_RDONLY | O_CLOEXEC);
+	if (fd >= 0) read(fd, &c, 1), close(fd);
+	return c == 'Y';
+}
+
 bool reader::ready() { return bio >= 0; }
 int reader::news() { return bio; }
 bool reader::fingers(std::vector<Finger> &to) { return ready() && list(to, nullptr); }
@@ -112,7 +120,7 @@ bool reader::open()
 	}
 	tries(tries() + 1);
 	bool done = false;
-	if (!put("/sys/module/apple_sep/parameters/shared_writes", "1")) say("writing is not allowed: %s", strerror(errno));
+	if (!writes()) say("this start is without writing, the next one is with it");	// init.c decides it when it loads the driver
 	else for (int i = 0; i < 10 && !(done = put(at, "1")); i++) {
 		say("the enclave is not ready yet: %s", strerror(errno));
 		sleep(3);

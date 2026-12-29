@@ -1,7 +1,8 @@
 soc: apple: sep: Touch ID when the user wants it
 
 The store that the enclave shares with macOS can be opened for writing, but only
-after own-finger has set shared_writes. The files of the driver go to a folder that Android has.
+when the driver was loaded with shared_writes=1, which init.c does after the user has
+switched Touch ID on. The files of the driver go to a folder that Android has.
 ---
 --- a/drivers/soc/apple/store_shim.c	2026-12-28 23:31:52
 +++ b/drivers/soc/apple/store_shim.c	2026-12-28 23:31:52
@@ -16,9 +17,9 @@ after own-finger has set shared_writes. The files of the driver go to a folder t
  
  #include "shim.h"
  
-+/* Touch ID is off until the user switches it on, and own-finger says so here */
-+static bool shared_writes;
-+module_param(shared_writes, bool, 0600);
++/* Touch ID is off until the user switches it on. init.c says so when it loads the driver, and nothing changes it later */
++static bool shared_writes __ro_after_init;
++module_param(shared_writes, bool, 0400);
 +MODULE_PARM_DESC(shared_writes,
 +	"Allow the enclave to write to the store that it shares with macOS. Touch ID needs it");
 +
@@ -43,7 +44,7 @@ after own-finger has set shared_writes. The files of the driver go to a folder t
  
  	kern = prepare_kernel_cred(&init_task);
  	if (!kern)
-@@ -98,16 +117,17 @@
+@@ -98,17 +117,18 @@
  }
  
  /*
@@ -64,4 +65,5 @@ after own-finger has set shared_writes. The files of the driver go to a folder t
 +	f = open_as_kernel(path, (writable ? O_RDWR : O_RDONLY) | O_LARGEFILE, 0);
  	if (IS_ERR(f))
  		return NULL;
- 	if (!S_ISBLK(file_inode(f)->i_mode)) {
+ 	if (!S_ISBLK(file_inode(f)->i_mode) ||
+ 	    (writable && bdev_read_only(file_bdev(f)))) {

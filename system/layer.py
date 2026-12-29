@@ -93,12 +93,20 @@ B = A / "com.android.hardware.boot"
 add("bin/hw/android.hardware.boot-service.android-desktop", (B / "bin/hw/android.hardware.boot-service.default").read_bytes(), "hal_bootctl_default_exec", 0o755)
 add("etc/vintf/manifest/own-boot.xml", (B / "etc/vintf/android.hardware.boot-service.default.xml").read_bytes())
 G = A / "com.google.cf.gralloc"
-for n in ("libminigbm_gralloc.so", "libminigbm_gralloc4_utils.so", "android.hardware.graphics.allocator-V3-ndk.so", "android.hardware.graphics.common-V7-ndk.so"):
+# It looks for the driver of a screen by name. Ours are not in its list, so they take the places of two chips that no Mac has
+x = (G / "lib64/libminigbm_gralloc.so").read_bytes()
+for a, b in ((b"meson", b"apple"), (b"synaptics", b"simpledrm")):
+    assert len(a) == len(b) and x.count(b"\0" + a + b"\0") == 1, a
+    x = x.replace(b"\0" + a + b"\0", b"\0" + b + b"\0")
+add("lib64/libminigbm_gralloc.so", x, "same_process_hal_file")
+for n in ("libminigbm_gralloc4_utils.so", "android.hardware.graphics.allocator-V3-ndk.so", "android.hardware.graphics.common-V7-ndk.so"):
     add("lib64/" + n, (G / "lib64" / n).read_bytes(), "same_process_hal_file")
 for n in ("mapper.minigbm.so", "gralloc.default.so"):
     add("lib64/hw/" + n, (R / "aosp/graphics/extracted" / n).read_bytes(), "same_process_hal_file")
 add("bin/hw/android.hardware.graphics.allocator-service.minigbm", (G / "bin/hw/android.hardware.graphics.allocator-service.minigbm").read_bytes(), "hal_graphics_allocator_default_exec", 0o755)
 add("etc/vintf/manifest/own-allocator.xml", '<manifest version="9.0" type="device"><hal format="aidl"><name>android.hardware.graphics.allocator</name><version>2</version><fqname>IAllocator/default</fqname></hal></manifest>\n')
+x = old("etc/init/hwc3-drm.rc").decode(); assert x.count("capabilities SYS_NICE\n") == 1
+add("etc/init/hwc3-drm.rc", x.replace("capabilities SYS_NICE\n", "capabilities SYS_NICE SYS_TTY_CONFIG\n"))	# Only who has this can own the screen, see kernel/patches/0015
 add("etc/vintf/manifest/own-mapper.xml", '<manifest version="9.0" type="device"><hal format="native"><name>mapper</name><fqname>@5.0/minigbm</fqname></hal></manifest>\n')
 H = A / "com.android.hardware.graphics.composer.drm_hwcomposer"
 add("bin/hw/android.hardware.composer.hwc3-service.drm", (H / "bin/hw/android.hardware.composer.hwc3-service.drm").read_bytes(), "hal_graphics_composer_default_exec", 0o755)

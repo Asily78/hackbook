@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Makes the three partitions and removes them again.
 // A partition is known only by its unique ID. Names and numbers are looked up again before every step.
+import CryptoKit
 import Foundation
 
 struct Made: Codable, Equatable { let macos, boot, files, data: String; var version: String? = nil }  // Unique IDs, and what was installed
@@ -153,7 +154,12 @@ struct Disk {
   }
   // The loader, and behind it what it has to start
   static func object(parts: URL, files: String, data: String) throws -> Data {
-    let loader = try Data(contentsOf: parts.appendingPathComponent("stage2.bin")), words = try String(contentsOf: parts.appendingPathComponent("cmdline"), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines) + " own.data=" + data.lowercased()
+    let loader = try Data(contentsOf: parts.appendingPathComponent("stage2.bin"))
+    var words = try String(contentsOf: parts.appendingPathComponent("cmdline"), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines) + " own.data=" + data.lowercased()
+    // A serial number of its own for each Hackbook, not the Mac's: it comes from the random name of the data partition, so updates keep it
+    let nobody = "androidboot.serialno=HACKBOOK", serial = "HB" + hex(SHA256.hash(data: Data(("hackbook-serial-v1 " + data.lowercased()).utf8))).prefix(12).uppercased()
+    guard words.contains(nobody) else { throw Problem("Setup is damaged. Download it again.") }
+    words = words.replacingOccurrences(of: nobody, with: "androidboot.serialno=" + serial)
     guard loader.suffix(8) == Data("STACKBOT".utf8), words.utf8.count < 1000, !words.contains("\n") else { throw Problem("Setup is damaged. Download it again.") }
     return loader + Data("boot=\(files);\(["Image", "mac.dtb", System.first].map { folder + "/" + $0 }.joined(separator: ";"))\nchosen.bootargs=\(words)\n".utf8)
   }
@@ -165,8 +171,25 @@ struct Disk {
       var d = (try? Data(contentsOf: v.appendingPathComponent(n))) ?? Data()
       if let r = d.range(of: Disk.mark) { d.removeSubrange(r) }
       let text = Data(d.filter { $0 != 0 })
-      return Data(String(decoding: text, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines).utf8)
+      return Data(Disk.clean(String(decoding: text, as: UTF8.self)).trimmingCharacters(in: .whitespacesAndNewlines).utf8)
     }
+  }
+  // A report may end up on the internet. What names a person, a network or this Mac goes, as far as it can be recognised
+  static func clean(_ report: String) -> String {
+    let rules: [(String, String)] = [
+      (#"(?i)(\b[a-z_]*ssid\b\s*[=:]?\s*)"[^"\n]*""#, "$1(name)"),
+      (#"(?i)(\b[a-z_]*ssid\s*[=:]\s*)(?!\(name\))[^\s,;"}\])]+"#, "$1(name)"),
+      (#"(?i)(?<![.\w])(serial(?:no|[ _-]?number)?\s*[=:]\s*)"?[\w-]{6,}"?"#, "$1(serial)"),
+      (#"(?i)(?<![\w:])[0-9a-f]{2}(?::[0-9a-fx]{2}){5}(?![\w:])"#, "(address)"),
+      (#"(?i)(?<![\w:.])(?:2[0-9a-f]{3}|3[0-9a-f]{3}|fe80|f[cd][0-9a-f]{2})(?::[0-9a-f]{0,4}){2,7}(?![\w:])"#, "(address)"),
+      (#"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?![\w.])"#, "(mail)"),
+    ]
+    let numbers = (#"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])"#, "(address)")  // The versions of firmware look the same
+    func all(_ s: String, _ r: (String, String)) -> String { s.replacingOccurrences(of: r.0, with: r.1, options: .regularExpression) }
+    return rules.reduce(report, all).split(separator: "\n", omittingEmptySubsequences: false).map { l in
+      let line = String(l)
+      return line.range(of: #"(?i)firmware|version|\bfw\b|kernel|build"#, options: .regularExpression) == nil ? all(line, numbers) : line
+    }.joined(separator: "\n")
   }
   func remove(_ m: Made) throws { try remove([m.data, m.files, m.boot], macos: m.macos) }
 

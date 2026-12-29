@@ -58,6 +58,18 @@ binder_status_t fine(AParcel *out)
 	return r;
 }
 
+// Everything here is for Android's own finger service. It has seen the password or its proof before it asks; the proof itself is
+// signed with a key that only Android's key store knows, so the check is who calls. An app that finds this service gets nothing
+constexpr uid_t SYSTEM = 1000;
+bool stranger() { return AIBinder_getCallingUid() != SYSTEM; }
+binder_status_t denied(AParcel *out)
+{
+	AStatus *s = AStatus_fromExceptionCode(EX_SECURITY);
+	const binder_status_t r = AParcel_writeStatusHeader(out, s);
+	AStatus_delete(s);
+	return r;
+}
+
 bool about(transaction_code_t code, AParcel *out, int version, const char *hash)
 {
 	if (code == VERSION_CODE) return fine(out), AParcel_writeInt32(out, version), true;
@@ -273,6 +285,7 @@ void stop_delete(void *p) { delete (std::shared_ptr<Stop> *)p; }
 binder_status_t stop_call(AIBinder *b, transaction_code_t code, const AParcel *, AParcel *out)
 {
 	if (about(code, out, 4, CANCEL_HASH)) return STATUS_OK;
+	if (stranger()) return denied(out);
 	if (code != 1) return STATUS_UNKNOWN_TRANSACTION;
 	(*(std::shared_ptr<Stop> *)AIBinder_getUserData(b))->set();
 	return fine(out);
@@ -302,6 +315,7 @@ binder_status_t session_call(AIBinder *b, transaction_code_t code, const AParcel
 	Session &s = *(Session *)AIBinder_getUserData(b);
 	int64_t n = 0;
 	if (about(code, out, 5, HASH)) return STATUS_OK;
+	if (stranger()) return denied(out);
 	switch (code) {
 	case 1:	// generateChallenge
 		while (!n) getrandom(&n, sizeof n, 0);
@@ -381,6 +395,7 @@ binder_status_t hal_call(AIBinder *, transaction_code_t code, const AParcel *in,
 		return STATUS_OK;
 	}
 	if (code != 2) return STATUS_UNKNOWN_TRANSACTION;
+	if (stranger()) return denied(out);
 	int32_t sensor = 0, user = 0;
 	AIBinder *cb = nullptr;
 	if (AParcel_readInt32(in, &sensor) || AParcel_readInt32(in, &user) || AParcel_readStrongBinder(in, &cb) || !cb) return STATUS_BAD_VALUE;

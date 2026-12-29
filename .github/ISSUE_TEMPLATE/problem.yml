@@ -22,5 +22,5 @@ body:
   - type: textarea
     attributes:
       label: Last start report
-      description: From Setup. Remove serial numbers, network names and addresses first.
+      description: From Setup. Setup takes out the serial numbers, network names and addresses it recognises. Read it once more.
       render: text

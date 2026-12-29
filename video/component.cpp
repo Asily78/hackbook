@@ -68,6 +68,10 @@ bool copy(const OwnPicture &p, C2GraphicView &view) {
 	if (l.type != C2PlanarLayout::TYPE_YUV || l.numPlanes < 3) return false;
 	const size_t wide = p.ten ? 2 : 1;
 	const uint32_t w = p.width, h = p.height, cw = (w + 1) / 2, ch = (h + 1) / 2;
+	// The part to show comes from the video itself, so it has to be inside the picture, and the picture inside the room for it
+	if (!w || !h || w > view.width() || h > view.height()) return false;
+	if ((uint64_t(p.x) + w) * wide > p.row || (uint64_t(p.x / 2) + cw) * 2 * wide > p.row) return false;
+	if (uint64_t(p.y) + h > p.rows || uint64_t(p.y / 2) + ch > (uint64_t(p.rows) + 1) / 2) return false;
 	const uint8_t *y = p.data + p.y * p.row + p.x * wide, *uv = p.data + p.row * p.rows + p.y / 2 * p.row + p.x / 2 * 2 * wide;
 	uint8_t *const *to = view.data();
 	const C2PlaneInfo &U = l.planes[C2PlanarLayout::PLANE_U], &V = l.planes[C2PlanarLayout::PLANE_V];

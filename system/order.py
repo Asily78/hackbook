@@ -12,7 +12,7 @@ TRY = {"temperature": ["macsmc_hwmon"], "wifi": ["apple_centauri"], "bluetooth":
 	"camera": ["apple_isp"],
 	"video": ["apple_avd"],	# H.264, HEVC, VP9 and AV1
 	"neural": ["ane_t6021"],	# The Neural Engine. It starts when a program comes, and rests otherwise
-	"fingerprint": ["apple_sep"],	# The first step to Touch ID: says hello to the Secure Enclave and only reads, see kernel/patches/0007
+	"fingerprint": ["apple_sep"],	# The Secure Enclave, only when Touch ID is on or a deep sleep needs it, see wanted() in init.c
 	"monitors": ["mux_apple_display_crossbar"],	# Monitors on the USB-C ports. The display driver does the rest, see ports() in init.c
 	"graphics": ["drm_aurora"],	# Right after the display, before Android draws
 	"display": ["appledrm"]}	# Brightness, and a dark panel when the Mac sleeps. init.c has its own rules for it

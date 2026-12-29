@@ -75,7 +75,8 @@ int main(void)
 	if (port < 0 || (slave = open(name, O_RDWR | O_NOCTTY)) < 0)	/* Stays open, so that the port never hangs up */
 		return say("no serial port", errno), 1;
 	ioctl(slave, TCSETS, &raw);
-	chmod(name, 0666);
+	if (chown(name, 1002, 1002) || chmod(name, 0660))	/* Only for Android's Bluetooth service: the keys of paired devices go through here */
+		return say("the port could not be given away", errno), 1;
 	unlink("/dev/hvc5");
 	symlink(name, "/dev/hvc5");
 	int radio;

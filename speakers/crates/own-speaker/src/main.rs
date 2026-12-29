@@ -111,14 +111,14 @@ fn guard(mut k: Box<dyn Kernel + Send>, expect: Expect, pretend: bool) {
 
 /// How loud: slowly up from very quiet, and down again when the amplifiers get warm
 fn loudness(pretend: bool, top: u32, amps: usize) {
-    let mut brake = Brake::default();
+    let mut brake = Brake::new(amps);
     let (mut level, mut good, mut step) = (number("level").unwrap_or(FIRST).clamp(top, FIRST), 0u32, 0u32);
     let mut faults = S.faults.load(SeqCst);
     loop {
         std::thread::sleep(Duration::from_millis(20)); step += 1;
         let playing = S.granted.load(SeqCst);
         static HEAT: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
-        if step % 5 == 1 && playing { *HEAT.lock().unwrap() = if pretend { vec![133] } else { heat() }; }
+        if step % 5 == 1 && playing { *HEAT.lock().unwrap() = if pretend { vec![133; amps] } else { heat() }; }
         let raw = HEAT.lock().unwrap().clone();
         S.hot.store(raw.iter().copied().max().unwrap_or(0).saturating_sub(93), SeqCst);
         S.down.store(brake.tick(Some(level), raw.iter().copied(), playing).unwrap_or(200), SeqCst);

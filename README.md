@@ -15,10 +15,10 @@ I have it running on one Mac, a 13-inch MacBook Air with macOS 27.3 beta (26C503
 | --- | --- |
 | Works | desktop and apps, keyboard, trackpad, graphics, Wi-Fi, speakers, headphones, microphones, camera, Bluetooth, brightness, keyboard light, USB-C devices and monitors, battery, video decoder, sleep |
 | Not tried yet | the 15-inch model |
-| Experimental | Touch ID, off until you turn it on. The Neural Engine for apps |
+| Experimental | Touch ID, off until you turn it on. The Neural Engine for apps, whose own test has passed on the 13-inch |
 | Missing | Thunderbolt, deep sleep |
 
-The driver for USB-C monitors is off until you turn it on in My Mac. A driver that stops the Mac twice is left out from then on.
+The driver for USB-C monitors is off until you turn it on in My Mac. A driver that stops the Mac twice is tried alone, once Android is up, and only comes back if that works.
 
 Touch ID is new and has been tried on one Mac so far, where it also kept working in macOS. The Secure Enclave keeps the fingers of every system on the Mac in one store. If you turn it on, Hackbook writes to that store, and this cannot be taken back. While it is off, nothing is written.
 
@@ -30,7 +30,7 @@ You need a MacBook Air with M5, macOS 27, about 50 GB of free space, and the pow
 
 1. Get `Hackbook-Setup.zip` from the [releases](https://github.com/Asily78/hackbook/releases). You can also [build it](docs/building.md) yourself.
 2. Open Hackbook Setup. macOS blocks it the first time, because I don't have a paid Apple developer account. Go to System Settings, Privacy & Security, and click Open Anyway.
-3. Choose the size and let it work. It downloads 7.7 GB from Google.
+3. Choose the size and let it work. It downloads 7.7 GB from Google. Changing the disk needs the password of your Mac: Setup hands it straight to macOS's own `sudo`, through its input and not on a command line, and neither stores nor sends it. [`Job.swift`](setup/Job.swift) has the lines.
 4. Shut down the Mac, hold the power button, choose Hackbook and enter your password. Setup shows this step as an animation before you close it.
 
 This also works on a Mac that never had another system. Apple only starts other systems with the security setting “Permissive”, so step 4 turns it on for the Hackbook volume. macOS keeps its own setting.
@@ -49,7 +49,7 @@ GooglebookOS is not open source, and Google's terms do not allow it on other com
 
 Did you try it on a 15-inch MacBook Air? [This form](https://github.com/Asily78/hackbook/issues/new?template=macbook-air-15.yml) has a short list to go through.
 
-If something breaks, open Last start report in Setup and add it to an [issue](https://github.com/Asily78/hackbook/issues). Take out network names and addresses first.
+If something breaks, open Last start report in Setup and add it to an [issue](https://github.com/Asily78/hackbook/issues). Setup takes out the network names, addresses and serial numbers it recognises. Read it once more before you post it.
 
 ## Credits
 

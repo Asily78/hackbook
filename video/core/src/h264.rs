@@ -120,6 +120,24 @@ fn check(s: &Sps) -> Result<()> {
     Ok(())
 }
 
+/// The part of the picture to show. The numbers come from the video, so they are checked: `visible_rectangle` of the parser is not
+pub(crate) fn view(s: &Sps) -> Result<View> {
+    let (width, height) = (s.width(), s.height());
+    let cut = |all: u32, a: u32, b: u32| -> Option<(u32, u32)> {
+        // Colors have half the size, so everything counts in steps of two
+        let (a, b) = (a.checked_mul(2)?, b.checked_mul(2)?);
+        let size = all.checked_sub(a)?.checked_sub(b)?;
+        (size > 0).then_some((a, size))
+    };
+    let (mut across, mut down) = ((0, width), (0, height));
+    if s.frame_cropping_flag {
+        let bad = || anyhow!("H.264 that shows nothing of its picture");
+        across = cut(width, s.frame_crop_left_offset, s.frame_crop_right_offset).ok_or_else(bad)?;
+        down = cut(height, s.frame_crop_top_offset, s.frame_crop_bottom_offset).ok_or_else(bad)?;
+    }
+    Ok(View { color: color(s), x: across.0, y: down.0, width: across.1, height: down.1 })
+}
+
 fn color(s: &Sps) -> [u8; 4] {
     let v = &s.vui_parameters;
     if !s.vui_parameters_present_flag || !v.video_signal_type_present_flag {
@@ -139,8 +157,9 @@ impl StatelessH264DecoderBackend for Chip {
         self.at_once = s.profile_idc == 66
             || s.pic_order_cnt_type == 2
             || (s.vui_parameters_present_flag && s.vui_parameters.bitstream_restriction_flag && s.vui_parameters.max_num_reorder_frames == 0);
-        let r = s.visible_rectangle();
-        let view = View { color: color(s), x: r.min.x, y: r.min.y, width: r.max.x.saturating_sub(r.min.x), height: r.max.y.saturating_sub(r.min.y) };
+        let view = view(s);
+        self.answer(view.as_ref().map(|_| ()).map_err(|e| anyhow!("{e}")))?;
+        let view = view?;
         let first = [
             Control::number(V4L2_CID_STATELESS_H264_DECODE_MODE, 1), // Whole pictures
             Control::number(V4L2_CID_STATELESS_H264_START_CODE, 1),  // With start codes
@@ -161,8 +180,7 @@ impl StatelessH264DecoderBackend for Chip {
 
     fn start_picture(&mut self, b: &mut Building, pic: &PictureData, s: &Sps, p: &Pps, dpb: &Dpb<Shown>, h: &SliceHeader) -> StatelessBackendResult<()> {
         check(s)?;
-        let r = s.visible_rectangle();
-        b.view = View { color: color(s), x: r.min.x, y: r.min.y, width: r.max.x.saturating_sub(r.min.x), height: r.max.y.saturating_sub(r.min.y) };
+        b.view = view(s)?;
         let mut d = v4l2_ctrl_h264_decode_params {
             nal_ref_idc: pic.nal_ref_idc as u16,
             frame_num: h.frame_num,

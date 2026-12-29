@@ -37,6 +37,3 @@ OTHER LICENCES
 - The parts that come from other projects keep the licence of their project:
   the folder speakers without own-speaker, video/core/src/decoder,
   video/include, graphics/mesa.patch and what NOTICE lists besides.
-
-Up to commit a94241a the project carried the MIT licence. It was never
-published in that form.

@@ -24,6 +24,7 @@ const BLIND_TICKS: u32 = 50;
 
 #[derive(Default)]
 pub struct Brake {
+    amps: usize,
     down: u32,
     wait: u32,
     blind: u32,
@@ -31,17 +32,23 @@ pub struct Brake {
 }
 
 impl Brake {
+    /// `amps`: how many amplifiers this Mac has. One that does not report at all counts like one without a temperature.
+    pub fn new(amps: usize) -> Self {
+        Brake { amps, ..Default::default() }
+    }
+
     /// `None`: silent. Otherwise the decibels below full.
     pub fn tick(&mut self, released: Option<u32>, raw: impl Iterator<Item = u32>, playing: bool) -> Option<u32> {
-        let (mut top, mut all) = (None, true);
+        let (mut top, mut all, mut seen) = (None, true, 0);
         for r in raw {
+            seen += 1;
             // More than 200 C or less than -40 C is no measurement
             match i64::from(r) - RAW_OFFSET {
                 c @ -40..=200 if r != 0 => top = Some(top.map_or(c, |t: i64| t.max(c))),
                 _ => all = false,
             }
         }
-        self.blind = if playing && (!all || top.is_none()) { self.blind.saturating_add(1) } else { 0 };
+        self.blind = if playing && (!all || seen < self.amps || top.is_none()) { self.blind.saturating_add(1) } else { 0 };
         let mut want = if self.blind >= BLIND_TICKS { CAREFUL_DB } else { 0 };
         if let Some(c) = top {
             if c >= HOT_C {
@@ -127,6 +134,20 @@ mod tests {
         for _ in 0..500 {
             assert_eq!(quiet.tick(Some(0), [0; 4].into_iter(), false), Some(0));
         }
+    }
+
+    #[test]
+    fn a_missing_amplifier_is_careful() {
+        let mut b = Brake::new(4);
+        for _ in 0..49 {
+            assert_eq!(b.tick(Some(0), [120; 3].into_iter(), true), Some(0));
+        }
+        assert_eq!(b.tick(Some(0), [120; 3].into_iter(), true), Some(20));
+        // All are back: louder again, one decibel after the other
+        for _ in 0..20 * 50 {
+            b.tick(Some(0), [120; 4].into_iter(), true);
+        }
+        assert_eq!(b.tick(Some(0), [120; 4].into_iter(), true), Some(0));
     }
 
     #[test]

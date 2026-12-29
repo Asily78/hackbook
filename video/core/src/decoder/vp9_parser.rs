@@ -617,7 +617,8 @@ impl Parser {
         let bitstream = resource.as_ref();
 
         // Skip to the end of the chunk.
-        let mut reader = BitReader::new(&bitstream[bitstream.len() - 1..], false);
+        let end = bitstream.len().checked_sub(1).ok_or_else(|| String::from("an empty chunk"))?;
+        let mut reader = BitReader::new(&bitstream[end..], false);
 
         // Try reading a superframe marker.
         let marker = reader.read_bits::<u32>(3)?;
@@ -644,7 +645,13 @@ impl Parser {
         let sz_index = 2 + frames_in_superframe * bytes_per_framesize;
 
         let data = resource.as_ref();
-        let index_offset = data.len() - sz_index as usize;
+        // Too short for the index that its last byte promises: a frame that only ends like this
+        let Some(index_offset) = data.len().checked_sub(sz_index as usize) else {
+            return Ok(SuperframeHeader {
+                frames_in_superframe: 1,
+                frame_sizes: vec![bitstream.len()],
+            });
+        };
         let first_byte = data[index_offset];
         let last_byte = *data.last().ok_or_else(|| String::from("superframe header is empty"))?;
 

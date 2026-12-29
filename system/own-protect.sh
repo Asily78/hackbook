@@ -47,7 +47,7 @@ start) [ -e $T ] && { rm -f $T; echo off > $D/protect; say "the last start with 
 	until [ "$(getprop sys.boot_completed)" = 1 ]; do sleep 2; done; sleep 30;;
 esac
 make && load_policy $P 2>/dev/null || { say "the rules did not load"; exit 1; }
-: > $T; sync; echo 2 > $F/enforce; [ "$(cat $F/enforce)" = 1 ] || { off; say "the kernel said no"; exit 1; }
+: > $T; sync; echo 1 > $F/enforce; [ "$(cat $F/enforce)" = 1 ] || { off; say "the kernel said no"; exit 1; }
 say "on, for apps"
 # A desktop that ends twice in the first two minutes means no. Then it is off again
 s=$(pidof system_server) n=0

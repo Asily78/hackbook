@@ -1,0 +1,27 @@
+--- a/drivers/gpu/drm/drm_auth.c
++++ b/drivers/gpu/drm/drm_auth.c
+@@ -28,6 +28,7 @@
+  * OTHER DEALINGS IN THE SOFTWARE.
+  */
+ 
++#include <linux/capability.h>
+ #include <linux/export.h>
+ #include <linux/fdtable.h>
+ #include <linux/fs.h>
+@@ -371,8 +372,16 @@
+ 
+ 	/* if there is no current master make this fd it, but do not create
+ 	 * any master object for render clients
++	 *
++	 * In Android every app opens the screen's device for the memory of its
++	 * pictures, and whoever is first would keep the composer from showing
++	 * any. Only the composer's service has this capability.
+ 	 */
+ 	guard(mutex)(&dev->master_mutex);
++	if (!dev->master && !capable(CAP_SYS_TTY_CONFIG)) {
++		file_priv->master = drm_master_create(dev);	/* Its own, which owns nothing */
++		return file_priv->master ? 0 : -ENOMEM;
++	}
+ 	if (!dev->master) {
+ 		ret = drm_new_set_master(dev, file_priv);
+ 	} else {

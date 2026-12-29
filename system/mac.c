@@ -232,12 +232,12 @@ static void drivers(int to)
 	if (d)
 		closedir(d);
 	tell(to, "driver.camera", camera);
-	int sensor = 0;	/* Touch ID: 1 when the enclave and its sensor answer */
+	int sensor = 0, enclave = !access("/sys/module/apple_sep", F_OK);	/* Touch ID: 1 when the enclave and its sensor answer, or when nobody has asked them yet */
 	d = opendir("/sys/bus/platform/devices");
 	while (next(d, "", n, sizeof n)) {
 		snprintf(p, sizeof p, "/sys/bus/platform/devices/%s/diag/sensor", n);
 		if (strstr(n, ".sep"))
-			sensor |= get(p, cards, sizeof cards) > 0 && (!strncmp(cards, "bound", 5) || !strncmp(cards, "online", 6));
+			sensor |= !enclave || (get(p, cards, sizeof cards) > 0 && (!strncmp(cards, "bound", 5) || !strncmp(cards, "online", 6)));
 	}
 	if (d)
 		closedir(d);
@@ -524,9 +524,30 @@ static void undo(int to)
 	dprintf(to, places[i].ok && note(&places[i], none) ? "yes\n" : "no\n");
 }
 
-static void keep(void)	/* Android runs: the update is good */
+static int desktop(void)	/* The process that everything in Android hangs on */
 {
-	sleep(90);
+	char n[64], p[90], b[64];
+	int pid = 0;
+	DIR *d = opendir("/proc");
+	while (!pid && next(d, "", n, sizeof n)) {
+		snprintf(p, sizeof p, "/proc/%s/cmdline", n);
+		if (*n > '0' && *n <= '9' && get(p, b, sizeof b) > 0 && !strcmp(b, "system_server"))
+			pid = atoi(n);
+	}
+	if (d)
+		closedir(d);
+	return pid;
+}
+
+static void keep(void)	/* The update is good when Android's desktop has run for 90 seconds without starting again */
+{
+	for (int was = 0, same = 0; same < 90; same += 5) {
+		int now = desktop();
+		if (!now || now != was)
+			same = -5;
+		was = now;
+		sleep(5);
+	}
 	look();
 	if (in != 'a' && in != 'b')
 		return;

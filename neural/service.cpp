@@ -9,6 +9,7 @@
 #include <cstring>
 #include <fcntl.h>
 #include <grp.h>
+#include <map>
 #include <mutex>
 #include <poll.h>
 #include <sys/mman.h>
@@ -54,7 +55,18 @@ constexpr uint64_t LEAST = 5000000;	// The processor does less than that before 
 #endif
 enum Status : int { FINE = 0, FAILED = 2, SHORT = 3, WRONG = 4 };
 enum : int { ON, OFF, WAITING };
-std::atomic<int> state{WAITING}, wrong{0}, alive{0};
+std::atomic<int> state{WAITING}, alive{0};
+// Failures in a row, for each app: the models of one say nothing about those of another
+std::mutex counting;
+std::map<uid_t, int> wrong;
+void failed() { std::lock_guard g(counting); wrong[AIBinder_getCallingUid()]++; }
+void worked() { std::lock_guard g(counting); wrong.erase(AIBinder_getCallingUid()); }
+bool usable()
+{
+	std::lock_guard g(counting);
+	const auto i = wrong.find(AIBinder_getCallingUid());
+	return state == ON && (i == wrong.end() || i->second < 5);
+}
 using Clock = std::chrono::steady_clock;
 int64_t since(Clock::time_point t) { return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - t).count(); }
 
@@ -230,8 +242,8 @@ std::shared_ptr<Ready> make(Network &n, std::string &why)
 	if (r->plan.work > WORK) return why = "too large to check", nullptr;
 	const int64_t made = since(start);
 	r->engine = Engine::load(g, r->plan);
-	if (!r->engine) return why = "the driver did not take it", wrong++, nullptr;
-	if (!check(n.model, r->plan, g, *r->engine, why)) return wrong++, nullptr;
+	if (!r->engine) return why = "the driver did not take it", failed(), nullptr;
+	if (!check(n.model, r->plan, g, *r->engine, why)) return failed(), nullptr;
 	int k = 0;
 	std::vector<int> surface(r->plan.values.size(), -1);
 	for (int use : {1, 2})
@@ -299,8 +311,8 @@ Result execute(Ready &n, const Request &q, bool measure)
 	std::lock_guard g(n.lock);
 	for (size_t i = 0; i < from.size(); i++) fill(n.model.operands[n.model.inputs[i]], from[i], n.in_dims[i], n.engine->surface(n.in[i]));
 	const auto t = Clock::now();
-	if (!n.engine->run()) return wrong++, say("the engine did not finish"), r;
-	wrong = 0;	// Only failures in a row count
+	if (!n.engine->run()) return failed(), say("the engine did not finish"), r;
+	worked();
 	r.engine = since(t);
 	for (size_t i = 0; i < to.size(); i++) empty(n.model.operands[n.model.outputs[i]], n.engine->surface(n.out[i]), n.out_dims[i], to[i]);
 	r.status = FINE, r.all = since(start);
@@ -386,8 +398,6 @@ binder_status_t network_call(AIBinder *b, transaction_code_t code, const AParcel
 	}
 	return about(code, out) ? STATUS_OK : STATUS_UNKNOWN_TRANSACTION;
 }
-
-bool usable() { return state == ON && wrong < 5; }
 
 int guard_ = -1;
 int hear() { char c = 0; return recv(guard_, &c, 1, 0) == 1 ? c : 0; }

@@ -63,6 +63,15 @@ std::unique_ptr<Engine> Engine::load(const Program &p, const Plan &plan)
 #include <drm/ane_accel.h>
 namespace {
 constexpr char NODE[] = "/dev/own-neural";
+// The driver never waits here: while the camera or its own power work holds the engine, it asks to come again
+template <class F> bool again(F f)
+{
+	for (int i = 0; i < 2000; i++, usleep(500)) {
+		if (f()) return true;
+		if (errno != EAGAIN && errno != EINTR && errno != EBUSY) return false;
+	}
+	return false;
+}
 struct Real : Engine {
 	int fd = -1;
 	std::vector<std::pair<uint16_t *, size_t>> s;
@@ -74,12 +83,7 @@ struct Real : Engine {
 	bool run() override {
 		drm_ane_h16_exec e{};
 		e.count = s.size(), e.flags = DRM_ANE_H16_EXEC_IN_PLACE;
-		for (int i = 0; i < 200; i++) {
-			if (!ioctl(fd, DRM_IOCTL_ANE_H16_EXEC, &e)) return true;
-			if (errno != EAGAIN && errno != EINTR && errno != EBUSY) return false;
-			usleep(500);
-		}
-		return false;
+		return again([&] { return !ioctl(fd, DRM_IOCTL_ANE_H16_EXEC, &e); });
 	}
 };
 }
@@ -91,13 +95,16 @@ std::unique_ptr<Engine> Engine::load(const Program &p, const Plan &)
 	for (int i = 0; i < 4; i++) t[i].kind = i + 1, t[i].size = p.table[i].size(), t[i].data_ptr = (uintptr_t)p.table[i].data();
 	drm_ane_h16_load l{};
 	l.hwx_ptr = (uintptr_t)p.file.data(), l.hwx_size = p.file.size(), l.sections_ptr = (uintptr_t)t, l.section_count = 4, l.flags = DRM_ANE_H16_LOAD_SURFACES;
-	if (e->fd < 0 || ioctl(e->fd, DRM_IOCTL_ANE_H16_LOAD, &l) || l.surface_count != p.surfaces.size()) return nullptr;
+	if (e->fd < 0 || !again([&] { return !ioctl(e->fd, DRM_IOCTL_ANE_H16_LOAD, &l); })) return nullptr;
+	errno = EPROTO;	// From here on the driver has another idea of the program than we have
+	if (l.surface_count != p.surfaces.size()) return nullptr;
 	for (uint32_t i = 0; i < l.surface_count; i++) {
 		const uint64_t n = i < 4 ? l.surface_size[i] : l.ext_surface_size[i - 4];
 		const uint32_t way = i < 4 ? l.surface_direction[i] : l.ext_surface_direction[i - 4];
 		if (n < p.surfaces[i].dims.bytes() || (way == 1) == p.surfaces[i].out) return nullptr;
-		void *m = mmap(nullptr, n, way == 1 ? PROT_READ | PROT_WRITE : PROT_READ, MAP_SHARED, e->fd, off_t(i + 1) << 32);
-		if (m == MAP_FAILED) return nullptr;
+		void *m;
+		if (!again([&] { return (m = mmap(nullptr, n, way == 1 ? PROT_READ | PROT_WRITE : PROT_READ, MAP_SHARED, e->fd, off_t(i + 1) << 32)) != MAP_FAILED; })) return nullptr;
+		errno = EPROTO;
 		e->s.push_back({(uint16_t *)m, n});
 	}
 	return e;

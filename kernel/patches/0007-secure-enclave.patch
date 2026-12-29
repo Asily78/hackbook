@@ -5,7 +5,7 @@ And look for the disk where Android has it.
 diff --git a/drivers/soc/apple/store_shim.c b/drivers/soc/apple/store_shim.c
 --- a/drivers/soc/apple/store_shim.c
 +++ b/drivers/soc/apple/store_shim.c
-@@ -97,16 +97,20 @@
+@@ -97,16 +97,21 @@
  	return open_as_kernel(path, O_RDONLY | O_LARGEFILE, 0);
  }
  
@@ -25,13 +25,12 @@ diff --git a/drivers/soc/apple/store_shim.c b/drivers/soc/apple/store_shim.c
 +	f = open_as_kernel(path, O_RDONLY | O_LARGEFILE, 0);
  	if (IS_ERR(f))
  		return NULL;
--	if (!S_ISBLK(file_inode(f)->i_mode) ||
--	    (writable && bdev_read_only(file_bdev(f)))) {
-+	if (!S_ISBLK(file_inode(f)->i_mode)) {
+ 	if (!S_ISBLK(file_inode(f)->i_mode) ||
+ 	    (writable && bdev_read_only(file_bdev(f)))) {
  		filp_close(f, NULL);
  		return NULL;
  	}
-@@ -189,13 +193,14 @@
+@@ -189,13 +194,14 @@
  void *sep_store_open_internal_block(const char *label, int writable)
  {
  	struct sep_store_partition part = { .label = label };

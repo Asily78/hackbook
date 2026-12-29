@@ -4,7 +4,7 @@ Reports from other Macs, corrections and code are welcome.
 
 ## Reports
 
-Open "Last start report" in Setup and put it into the issue, together with the Mac model and the build of macOS. Read it first and remove serial numbers, network names and addresses. If the start stops with text on the screen, a photo is enough.
+Open "Last start report" in Setup and put it into the issue, together with the Mac model and the build of macOS. Setup takes out the serial numbers, network names and addresses it recognises. Read it once more before you post it. If the start stops with text on the screen, a photo is enough.
 
 Please do not attach files from GooglebookOS or macOS, also not single ones.
 

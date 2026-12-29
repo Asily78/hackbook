@@ -166,6 +166,9 @@ func why(_ f: () throws -> Void) -> String { do { try f(); return "" } catch { r
     try same("copied")
     let loader = try Data(contentsOf: parts.appendingPathComponent("stage2.bin")), object = try Data(contentsOf: v.appendingPathComponent(Disk.start)), words = String(decoding: object.dropFirst(loader.count), as: UTF8.self)
     check(object.starts(with: loader) && words.hasPrefix("boot=\(m.files);hackbook/Image;hackbook/mac.dtb;hackbook/first.img\nchosen.bootargs=") && words.hasSuffix(" own.data=\(m.data.lowercased())\n"), words)
+    let own = words.components(separatedBy: "androidboot.serialno=").last!.prefix { $0 != " " }
+    check(own.count == 14 && own.hasPrefix("HB") && own != "HACKBOOK", "its own serial number")
+    check(try Disk.object(parts: parts, files: m.files, data: m.data.uppercased()) == object && Disk.object(parts: parts, files: m.files, data: m.files) != object, "the same number after an update, another one elsewhere")
     var journal: URL { v.appendingPathComponent("hackbook/journal.img") }  // The place of the volume can change
     var log: URL { v.appendingPathComponent(Disk.log) }
     check(try Data(contentsOf: journal).count == Disk.journal && Data(contentsOf: journal)[2048..<2060] == Disk.mark && Data(contentsOf: v.appendingPathComponent("hackbook/misc.img"))[4064..<4076] == Disk.mark && Data(contentsOf: log).count == 65536)
@@ -176,6 +179,11 @@ func why(_ f: () throws -> Void) -> String { do { try f(); return "" } catch { r
     var j = try Data(contentsOf: journal); j.replaceSubrange(4096..<4101, with: Data("hello".utf8)); try j.write(to: journal)
     try (Data("loader\n".utf8) + Data(repeating: 32, count: 65529)).write(to: log)
     check(try disk.report(m).map { String(decoding: $0, as: UTF8.self) } == ["loader", "hello"], "report")
+    check(Disk.clean("wifi: SSID: \"My Home\", BSSID=aa:bb:cc:dd:ee:ff ssid=Home2 at 192.168.1.20 and fe80::1a2b:3c4d")
+      == "wifi: SSID: (name), BSSID=(name) ssid=(name) at (address) and (address)", "a report without names and addresses")
+    check(Disk.clean("serialno=HB0011223344 a@b.example.com 11:22:33:44:55:66") == "serialno=(serial) (mail) (address)", "a report without numbers")
+    let kept = "6,318,42469,-;platform 420000000.ane: pci 0000:01:00.0 android::hardware::Foo\nfirmware 1.2.3.4 at 12:34:56 HID 0019:05AC:035B.0005\n38812c000.serial: ttydc0 at MMIO32"
+    check(Disk.clean(kept) == kept, "a report keeps the rest")
 
     // Newer files of ours. Nothing of the user or of Android changes
     let linux = try FileHandle(forUpdating: URL(fileURLWithPath: "/dev/r" + disk.part(m.data).device)), mine = Data(repeating: 9, count: 4096)

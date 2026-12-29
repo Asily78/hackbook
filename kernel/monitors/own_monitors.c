@@ -11,7 +11,23 @@
 static struct of_changeset change;
 static struct platform_device *done;
 
-static struct property off = {.name = "status", .length = sizeof("disabled"), .value = "disabled"};
+/* It belongs to the tree from now on, also when this module is gone, so nothing in it points back here */
+static struct property *off(void)
+{
+	struct property *p = kzalloc(sizeof(*p), GFP_KERNEL);
+
+	if (!p)
+		return NULL;
+	p->name = kstrdup("status", GFP_KERNEL);
+	p->value = kstrdup("disabled", GFP_KERNEL);
+	p->length = sizeof("disabled");
+	if (p->name && p->value)
+		return p;
+	kfree(p->name);
+	kfree(p->value);
+	kfree(p);
+	return NULL;
+}
 
 static int leave(struct device_node *np)
 {
@@ -19,7 +35,7 @@ static int leave(struct device_node *np)
 
 	if (!of_device_is_available(np))
 		return 0;
-	p = kmemdup(&off, sizeof(off), GFP_KERNEL);	/* Belongs to the tree from now on */
+	p = off();
 	return p ? of_changeset_update_property(&change, np, p) : -ENOMEM;
 }
 
@@ -56,6 +72,10 @@ static int __init own_monitors_init(void)
 	pr_info("own_monitors: %d display processors left out\n", found);
 	/* A driver that finds its device lets everything that waits try again */
 	done = platform_create_bundle(&driver, nothing, NULL, 0, NULL, 0);
+	if (IS_ERR(done)) {	/* This module goes away again, so its changes do, too */
+		of_changeset_revert(&change);
+		of_changeset_destroy(&change);
+	}
 	return PTR_ERR_OR_ZERO(done);
 }
 module_init(own_monitors_init);

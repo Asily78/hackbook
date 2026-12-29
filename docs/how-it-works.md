@@ -21,7 +21,7 @@ macOS gets smaller by the same amount. Its security settings stay as they are: t
 
 ## The drivers
 
-A driver that has never run on a Mac can stop it. So the riskier ones are tried in groups after Android has started, one group after the other. Before each attempt a note is written to the disk. A group that stopped the Mac twice is left out from then on, and one that worked is loaded early at the next start.
+A driver that has never run on a Mac can stop it. So the riskier ones are tried in groups after Android has started, one group after the other. Before each attempt a note is written to the disk, and it only goes away once Android is up and the driver still runs. A group that worked is loaded early at the next start. If two starts in a row end badly, the group is tried alone and late. If that goes well it gets one more early chance, and after another bad start it always comes late. A group that stops the Mac there too is left out.
 
 The display driver has stricter rules, because a black screen cannot show a question. It runs from the first start. Getting through Google's setup counts as proof that somebody sees the picture; on a system that was set up before, My Mac asks. Without either, the driver is left out after two starts, and My Mac offers to try again.
 
@@ -47,7 +47,7 @@ If Setup cannot read the values of your speakers, they stay off. Headphones do n
 
 The Secure Enclave takes the picture of a finger, compares it and keeps it. [`own-finger`](../finger) only hears whether it was one of yours, and tells Android. It unlocks the screen, but not the keys of apps.
 
-The enclave has one store for every system on the Mac. Adding a finger writes to it, also to a record that macOS made, and that cannot be taken back. So Touch ID is off, and the kernel refuses every write, until you turn it on in My Mac. It has been tried on one Mac so far, and Touch ID in macOS went on working there.
+The enclave has one store for every system on the Mac. Adding a finger writes to it, also to a record that macOS made, and that cannot be taken back. So Touch ID is experimental and off, and the kernel refuses every write, until you turn it on in My Mac. That choice is made at the start and cannot be changed by a program later. While it is off, the enclave's driver is not even loaded, except for the test of deep sleep, which has to put the enclave to sleep too. It has been tried on one Mac so far, and Touch ID in macOS went on working there.
 
 ## The camera
 
@@ -65,9 +65,9 @@ The decoder of the Mac first decodes a short video of ours. If the pictures are 
 
 Android has an interface through which apps hand over a neural network. [`own-neural`](../neural) turns such a network into a program for the Neural Engine: convolutions, sums, pools, curves and whatever else the engine is good at. Layers it does not know stay with the processor, and so do small networks, which would be done there before the engine is awake.
 
-No app gets a result that was not checked. Each new network first runs once on the engine and once on the processor with the same numbers, and is only used if both agree. If the engine stops the Mac twice, apps no longer get it. The service reads networks from strangers, so it runs without any rights.
+No app gets a result that was not checked. Each new network first runs once on the engine and once on the processor with the same numbers, and is only used if both agree. A network with other numbers is only refused itself. If the engine stops the Mac twice, no app gets it any more, and an app whose networks fail five times in a row goes without it until the next start. The service reads networks from strangers, so it runs without any rights.
 
-The engine has not run these programs on a real Mac yet. In the virtual machine the processor takes its place, and the driver's own checks accept the programs.
+This is experimental. On a 13-inch MacBook Air the engine gave the right numbers for the service's own two test networks. Networks from apps have only been tried in the virtual machine so far, where the processor takes the place of the engine.
 
 ## My Mac and updates
 
@@ -75,7 +75,7 @@ My Mac is an ordinary app without root. `own-mac` writes its settings to the ker
 
 It also looks for a newer version once a day, on the release page of this project. An update is one image with our own layer over Android's files, and a text that describes it. The text is signed with the key of the app, and an update with another signature is refused.
 
-The partition has two places for updates. A new one goes to the place that is not in use, is read back and compared, and starts with the next restart. If Android does not come up with it twice, the start goes back to the version before, and My Mac says so. "Go back" does the same by hand. An update says which kernels it goes with. A new kernel comes with Setup.
+The partition has two places for updates. A new one goes to the place that is not in use, is read back and compared, and starts with the next restart. It counts as good once the desktop has run for 90 seconds without a break. If that does not happen twice, the start goes back to the version before, and My Mac says so. "Go back" does the same by hand. An update says which kernels it goes with. A new kernel comes with Setup.
 
 ## Security
 

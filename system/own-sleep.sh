@@ -1,7 +1,7 @@
 #!/system/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Lets the Mac sleep when the screen is off, and only then. What is on the disk before it sleeps is taken back when it
-# wakes up; when that did not happen twice, the Mac stays awake with a dark screen from then on.
+# wakes up; when that did not happen twice in a row, the Mac stays awake with a dark screen until the next start, which tries again.
 # Light sleep, in which the chips rest, is the usual one. In deep sleep nearly everything is off. My Mac offers to try it: $D/deep is
 # "try" until it has come back once, by a clock that wakes it, then "yes". A Mac that does not come back gets "failed" and light sleep.
 D=/metadata/own-sleep; L=own-sleep; B=/sys/class/power_supply/macsmc-battery
@@ -14,6 +14,7 @@ mkdir -p $D; chmod 700 $D
 id=$(uname -v | md5sum | cut -c1-12)
 [ "$(cat $D/id 2>/dev/null)" = "$id" ] || { rm -f $D/lost $D/asleep $D/deep; echo $id > $D/id; }
 read lost 2>/dev/null < $D/lost || lost=0
+case $lost in ''|*[!0-9]*) lost=0 ;; esac	# A broken file counts as nothing
 if [ -e $D/asleep ]; then
 	if [ "$(cat $D/asleep)" = deep ]; then echo failed > $D/deep; say "it did not come back from deep sleep"
 		while read -r n; do say "before it: $n"; done 2>/dev/null < $D/note
@@ -23,7 +24,13 @@ fi
 [ "$(cat $D/deep 2>/dev/null)" = try ] && rm -f $D/deep	# Asked for and never begun: not by surprise after a start
 rm -f $D/light $D/nodeep $D/from $D/note
 sync
-[ $lost -ge 2 ] && { say "left out"; while :; do sleep 86400; done; }
+[ $lost -ge 2 ] && { echo 1 > $D/lost; sync; say "left out for this start"; while :; do sleep 86400; done; }
+# The driver of the Secure Enclave is only there with Touch ID. The kernel wants to see it before a deep sleep, so init.c loads it then
+enclave() {
+	[ -d /sys/module/apple_sep ] && return
+	echo "add 00000000-0000-4000-8000-000000000003 HACKBOOK=0" > /sys/class/mem/null/uevent
+	i=0; while [ ! -d /sys/module/apple_sep ] && [ $i -lt 40 ]; do sleep 0.5; i=$((i + 1)); done; sleep 3
+}
 deep() { cat $D/deep 2>/dev/null; }
 can() { grep -q deep /sys/power/mem_sleep && [ "$(getprop vendor.own.display)" = on ] && [ -d /sys/module/apple_sep ]; }
 level() { echo $1 > /sys/power/mem_sleep; how=$2; }
@@ -51,7 +58,7 @@ awake() {
 # One deep sleep that a clock ends. The Mac shows its screen again by itself, or it needs its power button and gets "failed" above.
 # One small core stays up a second longer and writes down how far the others got; the next start prints that note
 try() {
-	echo refused > $D/deep; can || { say "deep sleep is not possible here"; return; }
+	echo refused > $D/deep; enclave; can || { say "deep sleep is not possible here"; return; }
 	key SLEEP; i=0; while screen && [ $i -lt 20 ]; do sleep 0.5; i=$((i + 1)); done
 	screen && { say "the screen stayed on"; return; }
 	r=/sys/class/rtc/rtc0/wakealarm; echo 0 > $r; echo +40 > $r || { say "no clock to wake it"; key WAKEUP; return; }
@@ -63,7 +70,7 @@ try() {
 	awake; sync; level s2idle light; key WAKEUP
 	i=0; while ! screen && [ $i -lt 20 ]; do sleep 0.5; i=$((i + 1)); done
 }
-level s2idle light; say "light sleep, deep: $(deep)"
+level s2idle light; say "light sleep, deep: $(deep)"; [ "$(deep)" = yes ] && enclave &
 awake=1; slept=$(stat success); failed=$(stat fail)
 while sleep 2; do
 	if screen; then

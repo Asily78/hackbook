@@ -33,27 +33,6 @@ diff --git a/arch/arm64/boot/dts/apple/t8142-j813.dts b/arch/arm64/boot/dts/appl
 +&acio1 {
 +	status = "disabled";
 +};
-diff --git a/drivers/gpu/drm/apple/apple_drv.c b/drivers/gpu/drm/apple/apple_drv.c
---- a/drivers/gpu/drm/apple/apple_drv.c
-+++ b/drivers/gpu/drm/apple/apple_drv.c
-@@ -69,7 +69,7 @@
- #include "iomfb_v27.h"
- #include "t8132_ext_drm.h"
- 
--#define DRIVER_NAME     "apple"
-+#define DRIVER_NAME     "vkms"
- #define DRIVER_DESC     "Apple display controller DRM driver"
- 
- #define MAX_COPROCESSORS 8
-@@ -557,7 +557,7 @@
- 	.desc			= DRIVER_DESC,
- 	.major			= 1,
- 	.minor			= 0,
--	.driver_features	= DRIVER_MODESET | DRIVER_GEM | DRIVER_ATOMIC | DRIVER_SYNCOBJ | DRIVER_SYNCOBJ_TIMELINE,
-+	.driver_features	= DRIVER_MODESET | DRIVER_GEM | DRIVER_ATOMIC | DRIVER_RENDER | DRIVER_SYNCOBJ | DRIVER_SYNCOBJ_TIMELINE,
- 	.fops			= &apple_fops,
- };
- 
 diff --git a/drivers/gpu/drm/apple/dcp-firmware-test.c b/drivers/gpu/drm/apple/dcp-firmware-test.c
 --- a/drivers/gpu/drm/apple/dcp-firmware-test.c
 +++ b/drivers/gpu/drm/apple/dcp-firmware-test.c

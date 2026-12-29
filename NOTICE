@@ -18,6 +18,10 @@ kernel/firmware/avd-fw-v5-t2.bin
     The program inside the video decoder, written by the Asahi Linux
     Contributors (avd-fw). It is not Apple's. MIT, avd-fw-MIT.txt.
 
+finger/apple-sep.h
+    The interface of the driver for the Secure Enclave in Aurora Silicon's
+    Linux, Copyright 2026 Dj. GPL-2.0 WITH Linux-syscall-note OR MIT.
+
 tests/neural/program.py
     Follows libane of omarchy-ane, Copyright 2026 Joshua Warren. MIT,
     libane-MIT.txt.

@@ -116,6 +116,7 @@ static int named(const char *name)
 	return -1;
 }
 
+static int writes;	/* Touch ID is on, so the enclave may write to its store. Only said here, when the driver is loaded */
 static int trying;	/* A group is loaded now, so what its drivers need comes along, whatever group that is in */
 
 static void load(int i)
@@ -140,7 +141,7 @@ static void load(int i)
 	int fd = open(path, O_RDONLY | O_CLOEXEC);
 	const char *how = !strcmp(mod[i].name, "test_power") ? "ac_online=on usb_online=off battery_status=full battery_capacity=100" :
 		!strcmp(mod[i].name, "snd_aloop") ? LOOP :
-		!strcmp(mod[i].name, "apple_sep") ? "keystore_only=1 sensor_check=1" : "";	/* Connects the sensor, writes no keys, reads no finger yet */
+		!strcmp(mod[i].name, "apple_sep") ? writes ? "keystore_only=1 sensor_check=1 shared_writes=1" : "keystore_only=1 sensor_check=1" : "";	/* Connects the sensor, reads no finger yet */
 	long r = fd < 0 ? -1 : syscall(__NR_finit_module, fd, how, 0);
 	if (fd >= 0)
 		close(fd);
@@ -292,6 +293,26 @@ static int called(const char *name)
 	return -1;
 }
 
+/* fails of a group that never ran before: 2 and it is left out. One that did run is loaded early, and only a start that brings
+ * Android up counts as a good one: a driver that stops the Mac some seconds later is found that way, too. After two bad starts (2)
+ * it is tried alone when Android is up (3). If that went well, it gets one more early start (4). When that is bad again (5), it is
+ * loaded late from then on (6 while it loads). */
+static int out(int i)
+{
+	return group[i].good ? group[i].fails == 3 || group[i].fails > 5 : group[i].fails > 1;
+}
+
+static int soon(int i)
+{
+	return group[i].good ? group[i].fails < 2 || group[i].fails == 4 : !group[i].fails && !strcmp(group[i].name, "graphics");	/* The GPU also at the very first start, so that the desktop has it at once */
+}
+
+/* The Secure Enclave is left alone until somebody wants Touch ID. Deep sleep needs its driver as well and asks for it, see enclave() */
+static int wanted(int i)
+{
+	return strcmp(group[i].name, "fingerprint") || group[i].radio == 1;
+}
+
 static int switching;	/* This process brings the answer for Touch ID */
 static void keep(int fd)
 {
@@ -351,6 +372,7 @@ static int monitors;
 
 static void load_group(int i)
 {
+	writes = !strcmp(group[i].name, "fingerprint") && group[i].radio == 1;
 	for (char *a = group[i].list, *n; a && *a; a = n) {
 		if ((n = strchr(a, ' ')))
 			*n++ = 0;
@@ -408,6 +430,12 @@ static void trial(const char *node, int early)
 	int fd = done ? -1 : recall(node);
 	if (fd < 0)
 		return;
+	for (int i = 0; !early && i < groups; i++)
+		if (!screen(i) && strcmp(group[i].name, "monitors") && !*group[i].list) {	/* Android is up with what was loaded early */
+			group[i].fails = 0, group[i].good = 1;
+			keep(fd);
+			say("still running after: ", group[i].name);
+		}
 	for (int k = 0; k < groups; k++) {
 		int i = early ? groups - 1 - k : k;	/* The GPU is the last to be tried, and the first that Android waits for */
 		if (!strcmp(group[i].name, "monitors")) {
@@ -415,7 +443,7 @@ static void trial(const char *node, int early)
 				group[i].fails = 0, keep(fd);
 			continue;
 		}
-		if (early && !screen(i) && (group[i].fails || (!group[i].good && strcmp(group[i].name, "graphics"))))	/* The GPU also at the very first start, so that the desktop has it at once */
+		if (!wanted(i) || (early && !screen(i) && !soon(i)))
 			continue;
 		if (!early && screen(i)) {
 			int fails = group[i].fails;
@@ -424,7 +452,7 @@ static void trial(const char *node, int early)
 			keep(fd);
 			continue;
 		}
-		if (group[i].fails >= 2) {
+		if (screen(i) ? group[i].fails >= 2 : out(i)) {
 			say("left out, it stopped the Mac before: ", group[i].name);
 			continue;
 		}
@@ -438,15 +466,19 @@ static void trial(const char *node, int early)
 			say("display: ", group[i].radio ? "loaded" : "loaded, waits for an answer");
 			continue;
 		}
-		sleep(early ? 1 : 5);
-		group[i].fails = 0, group[i].good = 1;
+		if (early) {	/* It counts as a bad start until Android is up */
+			sleep(1);
+			continue;
+		}
+		sleep(5);
+		group[i].fails = group[i].fails == 3 && group[i].good ? 4 : group[i].fails == 6 ? 5 : 0, group[i].good = 1;
 		keep(fd);
 		say("still running after: ", group[i].name);
 	}
 	/* The controller needs some seconds, so only a start that Android has finished tells whether there is one */
 	for (int i = 0; !early && i < groups; i++) {
 		struct stat st;
-		if (strcmp(group[i].name, "bluetooth") || group[i].fails)
+		if (strcmp(group[i].name, "bluetooth") || *group[i].list)
 			continue;
 		group[i].radio = 2;
 		for (int t = 0; t < 20 && group[i].radio == 2; t++)
@@ -461,6 +493,27 @@ static void trial(const char *node, int early)
 	close(fd);
 	if (early)
 		say("early drivers done", "");
+}
+
+/* own-sleep.sh, before a deep sleep. The driver only reads then, see load() */
+static void enclave(const char *node)
+{
+	int fd = recall(node), i = called("fingerprint");
+	if (fd >= 0 && i >= 0 && *group[i].list) {
+		if (out(i))
+			say("left out, it stopped the Mac before: ", group[i].name);
+		else {
+			int before = group[i].fails;
+			group[i].fails++;
+			keep(fd);
+			load_group(i);
+			sleep(5);
+			group[i].fails = before > 1 ? before : 0, group[i].good = 1;
+			keep(fd);
+			say("the Secure Enclave is there for deep sleep", "");
+		}
+	}
+	close(fd);
 }
 
 /* Trackpad, keyboard and everything that is plugged in later: the kernel tells of each new device */
@@ -496,6 +549,8 @@ static void later(const char *node)
 				serve(t + 9);
 			else if (!strcmp(t, "SYNTH_ARG_HACKBOOK=1"))	/* own-setup.sh: Android has started */
 				trial(node, 0);
+			else if (!strcmp(t, "SYNTH_ARG_HACKBOOK=0"))
+				enclave(node);
 			else if (!strncmp(t, "SYNTH_ARG_HACKBOOK=", 19) && t[19] > '1' && t[19] <= '9')	/* My Mac */
 				answer(node, t[19]);
 	}
@@ -918,10 +973,10 @@ int main(void)
 	if (memory >= 0)
 		close(memory);
 	for (int i = 0; i < groups; i++)
-		if (!strcmp(group[i].name, "bluetooth") && group[i].good && group[i].radio != 2 && group[i].fails < 2 && !mount("/root/vendor/etc/own/bluetooth.xml", "/root/vendor/etc/permissions/own.xml", NULL, MS_BIND, NULL))
+		if (!strcmp(group[i].name, "bluetooth") && group[i].good && group[i].radio != 2 && !out(i) && !mount("/root/vendor/etc/own/bluetooth.xml", "/root/vendor/etc/permissions/own.xml", NULL, MS_BIND, NULL))
 			say("Bluetooth is announced", "");
 	int touch = called("fingerprint");	/* Touch ID, only when it was switched on in My Mac */
-	if (touch >= 0 && group[touch].radio == 1 && group[touch].fails < 2 && !mount("/root/vendor/etc/own/finger.xml", "/root/vendor/etc/permissions/own-finger.xml", NULL, MS_BIND, NULL) &&
+	if (touch >= 0 && group[touch].radio == 1 && !out(touch) && !mount("/root/vendor/etc/own/finger.xml", "/root/vendor/etc/permissions/own-finger.xml", NULL, MS_BIND, NULL) &&
 			!mount("/root/vendor/etc/own/finger-manifest.xml", "/root/vendor/etc/vintf/manifest/own-video.xml", NULL, MS_BIND, NULL))
 		say("Touch ID is announced", "");
 	umount2("/dev", 2);
