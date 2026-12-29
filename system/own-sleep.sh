@@ -16,16 +16,22 @@ id=$(uname -v | md5sum | cut -c1-12)
 read lost 2>/dev/null < $D/lost || lost=0
 if [ -e $D/asleep ]; then
 	if [ "$(cat $D/asleep)" = deep ]; then echo failed > $D/deep; say "it did not come back from deep sleep"
+		while read -r n; do say "before it: $n"; done 2>/dev/null < $D/note
 	else lost=$((lost + 1)); echo $lost > $D/lost; say "it did not wake up last time ($lost)"; fi
 	rm -f $D/asleep
 fi
 [ "$(cat $D/deep 2>/dev/null)" = try ] && rm -f $D/deep	# Asked for and never begun: not by surprise after a start
-rm -f $D/light $D/nodeep $D/from
+rm -f $D/light $D/nodeep $D/from $D/note
 sync
 [ $lost -ge 2 ] && { say "left out"; while :; do sleep 86400; done; }
 deep() { cat $D/deep 2>/dev/null; }
 can() { grep -q deep /sys/power/mem_sleep && [ "$(getprop vendor.own.display)" = on ] && [ -d /sys/module/apple_sep ]; }
 level() { echo $1 > /sys/power/mem_sleep; how=$2; }
+# The power domains that nothing uses, off before a deep sleep: the chip waits for them. What stays on is kept for the next start's log
+idle() {
+	o=/sys/module/apple_sleep/parameters/idle_off; [ -e $o ] || return
+	echo 1 > $o; dmesg | grep "genpd: .*\(stays\|were\) on" | tail -40 | cut -c1-120 > $D/note; sync
+}
 charge() { cat $B/charge_now 2>/dev/null || echo 0; }
 begin() { rm -f $D/from; [ "$(cat $B/status 2>/dev/null)" = Discharging ] && echo "$(date +%s) $(charge)" > $D/from; }
 # What the sleep has cost, for My Mac: seconds, tenths of a percent, how. Only from ten minutes on, and never with a charger
@@ -49,9 +55,9 @@ try() {
 	key SLEEP; i=0; while screen && [ $i -lt 20 ]; do sleep 0.5; i=$((i + 1)); done
 	screen && { say "the screen stayed on"; return; }
 	r=/sys/class/rtc/rtc0/wakealarm; echo 0 > $r; echo +40 > $r || { say "no clock to wake it"; key WAKEUP; return; }
-	o=/sys/module/apple_sleep/parameters/observer_ms; echo 900 > $o; level deep deep; echo deep > $D/asleep; sync
+	o=/sys/module/apple_sleep/parameters/observer_ms; echo 900 > $o; level deep deep; echo deep > $D/asleep; sync; idle
 	i=0; while [ $(stat success) = $slept ] && [ $i -lt 3 ]; do echo mem > /sys/power/state; i=$((i + 1)); done 2>/dev/null
-	echo 0 > $o; echo 0 > $r
+	echo 0 > /sys/module/apple_sleep/parameters/observer_ms; echo 0 > $r
 	if [ $(stat success) != $slept ]; then echo yes > $D/deep; say "deep sleep: it came back"
 	else say "deep sleep was refused ($(stat last_failed_dev) $(stat last_failed_step)): $(dmesg | grep -i "apple.sleep.*refus" | tail -1 | cut -c1-150)"; fi
 	awake; sync; level s2idle light; key WAKEUP
@@ -66,6 +72,7 @@ while sleep 2; do
 	elif [ $awake = 1 ]; then
 		if [ "$(deep)" = yes ] && [ -z "$refused" ] && can; then level deep deep; else level s2idle light; fi
 		begin; echo $how > $D/asleep; sync; awake=0
+		[ $how = deep ] && idle
 		echo $L > /sys/power/wake_unlock
 	elif [ $how = deep ] && [ $(stat success) = $slept ] && [ $(($(stat fail) - failed)) -ge 3 ]; then
 		# The kernel says no before anything is off. Light sleep then, until the next start
