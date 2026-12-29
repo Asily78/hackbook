@@ -25,7 +25,7 @@ hide(*names("etc/init", r"qti|qcom|qlm-service|qt-service|qseecomd|qttest|hlosmi
 hide(*[p for p in names("etc/init/hw", r"qcom|qti|target")])
 hide(*names("etc/vintf/manifest", r"^(?!android\.hardware\.camera\.provider).*(qti|qcom|qspa|qasr|IAGM|IListenSound|IPAL|trusty|weaver|bluetooth|bt_lmp|bttpi|c2_manifest|futility|i2c|camera-tool|oemlock|boot-service|mdtool|snapshot|usb|sensors-multihal|charge_control|memtrack|keyboard_proxy)"))
 hide(*names("etc/permissions", r"bluetooth|vulkan|sensor|nfc|qti|qcom|aicore_qc|fingerprint|strongbox"))
-hide(*names("lib64", r"Qnn|LiteRt.*Qualcomm"))	# For the AI chip of that laptop. Without them Google's apps go straight to the graphics or the processor
+hide(*names("lib64", r"Qnn|LiteRt.*Qualcomm|^libOpenCL\.so$"))	# For the AI chip and the graphics of that laptop. Without them Google's apps go straight to the graphics or the processor
 hide("overlay/framework-res__quartz__auto_generated_rro_vendor.apk", "overlay/SettingsGoogleFutureFaceEnroll__quartz__auto_generated_rro_vendor.apk")	# names the face and finger readers of that laptop
 hide("apex/com.android.hardware.audio.desktop-arpal.apex", "apex/com.android.hardware.fingerprint.crosfp.apex", "apex/com.android.hardware.keymint.strongbox.desktop.apex", "apex/com.google.android.hardware.biometrics.face.apex")
 
@@ -120,6 +120,10 @@ add("bin/own-finger", (O / "finger").read_bytes(), "vendor_shell_exec", 0o755); 
 add("etc/own/finger.xml", '<permissions><feature name="android.hardware.fingerprint"/></permissions>\n')
 add("etc/own/finger-manifest.xml", '<manifest version="1.0" type="device"><hal format="aidl"><name>android.hardware.media.c2</name><version>1</version><fqname>IComponentStore/default</fqname></hal>'
     '<hal format="aidl"><name>android.hardware.biometrics.fingerprint</name><version>5</version><fqname>IFingerprint/default</fqname></hal></manifest>\n')
+# The Neural Engine for apps
+add("bin/own-neural", (O / "neural").read_bytes(), "vendor_shell_exec", 0o755)
+add("etc/vintf/manifest/own-neural.xml", '<manifest version="1.0" type="device"><hal format="aidl"><name>android.hardware.neuralnetworks</name><version>1</version><fqname>IDevice/neural-engine</fqname></hal></manifest>\n')
+if os.environ.get("QEMU"): add("bin/own-apps", (O / "apps").read_bytes(), "vendor_shell_exec", 0o755)
 add("lib64/own-mic/libown-mic.so", (O / "mic.so").read_bytes(), "vendor_file")
 add("etc/init/own.rc", (HERE / "own.rc").read_bytes())
 there("lib64/libwifi-hal.so", "wifi lib64/libwifi-hal.so", "vendor_file")

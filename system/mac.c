@@ -602,8 +602,8 @@ int main(void)
 			undo(c);
 		else if (!strcmp(text, "test")) {
 			if (!(busy = fork())) {
-				static const char *const old[] = {"video.good", "video.log", "video.tries", "neural.good", "neural.log", "neural.tries"};
-				for (int i = 0; i < 6; i++)
+				static const char *const old[] = {"video.good", "video.log", "video.tries", "neural.good", "neural.log", "neural.tries", "apps.good", "apps.tries"};
+				for (int i = 0; i < 8; i++)
 					snprintf(p, sizeof p, "/metadata/own-chips/%s", old[i]), unlink(p);
 				run("/system/bin/sh", "/vendor/bin/own-chips.sh", NULL, NULL);
 				dprintf(c, "yes\n");

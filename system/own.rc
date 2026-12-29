@@ -104,6 +104,14 @@ service own-finger /vendor/bin/own-finger
     group root system
     seclabel u:r:shell:s0
 
+# The Neural Engine for apps. Gives up its rights by itself
+service own-neural /vendor/bin/own-neural
+    class hal
+    user root
+    group root
+    task_profiles ProcessCapacityHigh
+    seclabel u:r:shell:s0
+
 service own-camera /vendor/bin/own-camera
     class hal
     user root

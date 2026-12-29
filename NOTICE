@@ -22,6 +22,12 @@ tests/neural/program.py
     Follows libane of omarchy-ane, Copyright 2026 Joshua Warren. MIT,
     libane-MIT.txt.
 
+neural/program.cpp, neural/program.h
+    What the registers of the Neural Engine mean, and the rules for cutting a
+    layer into pieces, come from vane, Copyright 2026 Bartosz Nitka.
+    github.com/aurora-silicon/vane, commit 3176eeb. MIT, vane-MIT.txt. The
+    tables follow libane, see above.
+
 kernel/host/elf.h
     From musl. MIT, musl-MIT.txt.
 

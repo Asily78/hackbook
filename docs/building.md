@@ -56,6 +56,8 @@ python3 tests/setup/finish.py work/t/finish
 python3 tests/startcheck.py
 sh tests/sleep.sh
 sh tests/neural/check/run.sh work/t/neural.bin
+python3 tests/neural/compare.py work/t/compare
+sh tests/neural/network.sh
 mkdir -p work/t/inc/linux; touch work/t/inc/linux/types.h work/t/inc/linux/string.h
 cc -w -Iwork/t/inc -Iwork/linux/drivers/hid tests/palm.c -o work/t/palm && work/t/palm
 ```
@@ -73,6 +75,8 @@ tests/mac 900 try
 Run `system/build.sh` again without `QEMU` afterwards. Setup refuses the parts for the virtual machine.
 
 The Neural Engine is tested with two small networks that macOS compiles for the Mac they run on. `python3 tests/neural/make.py work/t/neural "…/Hackbook Setup/neural.bin"` puts them next to the work folder of Setup before it makes the system. They are not part of a release.
+
+`compare.py` makes small networks with our own code and with macOS and compares the programs. `network.sh` hands thousands of damaged networks to the service's code. In the virtual machine, `own-apps 10150` uses the engine as an app does and compares every answer with Android's own.
 
 The recording has a test of its own. `tests/mic/feed.c` plays a counter where the microphones would be, and `tests/mic/Mic.java` records it as an app and counts what is missing.
 

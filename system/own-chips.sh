@@ -5,8 +5,8 @@
 D=/metadata/own-chips
 say() { echo "<4>hackbook: $*" > /dev/kmsg; }
 mkdir -p $D; chmod 700 $D
-id="$(uname -v) $(cat /vendor/bin/own-chips /vendor/etc/own/neural.bin 2>/dev/null | md5sum | cut -c1-12)"
-[ "$(cat $D/id 2>/dev/null)" = "$id" ] || { rm -f $D/video* $D/neural*; echo "$id" > $D/id; }
+id="$(uname -v) $(cat /vendor/bin/own-chips /vendor/bin/own-neural /vendor/etc/own/neural.bin 2>/dev/null | md5sum | cut -c1-12)"
+[ "$(cat $D/id 2>/dev/null)" = "$id" ] || { rm -f $D/video* $D/neural* $D/apps*; echo "$id" > $D/id; }
 echo own-chips > /sys/power/wake_lock	# No sleep in between
 for p in video:clip neural:neural; do
 	n=${p%:*}; f=/vendor/etc/own/${p#*:}.bin
@@ -19,3 +19,4 @@ for p in video:clip neural:neural; do
 	rm -f $D/$n.tries; sync
 done
 echo own-chips > /sys/power/wake_unlock
+setprop vendor.own.chips done	# own-neural waits for this

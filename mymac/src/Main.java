@@ -575,7 +575,7 @@ public final class Main extends Activity {
 		driver(c, "Graphics", "driver.gpu", () -> SystemProperties.get("ro.hardware.vulkan", "").equals("aurora") ? "The GPU draws the desktop" : on("driver.gpu") ? "Found. The desktop uses it after the next start" : "The processor draws the desktop");
 		driver(c, "Display", "driver.backlight", () -> on("driver.backlight") ? "Brightness and sleep" : screen ? "Running, without brightness" : "The picture of the start program");
 		driver(c, "Video", "driver.video", () -> chip("video", "1080p pictures a second"));
-		driver(c, "Neural Engine", "driver.neural", () -> chip("neural", "billion operations a second"));
+		driver(c, "Neural Engine", "driver.neural", () -> !SystemProperties.get("vendor.own.neural", "").equals("on") ? chip("neural", "billion operations a second") : on("driver.neural") ? chip("neural", "billion operations a second") + ". Apps can use it" : "Apps can use it");
 		driver(c, "Wi-Fi", "driver.wifi", () -> on("driver.wifi") ? "Ready" : "Not found");
 		driver(c, "Bluetooth", "driver.bluetooth", () -> on("driver.bluetooth") ? "Ready" : "Not found");
 		driver(c, "Sound", "driver.sound", () -> on("driver.sound") ? "Headphones" : "Only over USB or Bluetooth");

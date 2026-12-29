@@ -57,6 +57,14 @@ GooglebookOS knows USB cameras but not Apple's. [`system/camera.c`](../system/ca
 
 The decoder of the Mac first decodes a short video of ours. If the pictures are right, [`own-video`](../video) offers H.264, VP9 and AV1 to every app, up to 4096 pixels wide. If not, its list stays empty and Android uses the processor. The service starts as root to look at the decoder and then gives up those rights, because it reads videos from strangers.
 
+## The Neural Engine
+
+Android has an interface through which apps hand over a neural network. [`own-neural`](../neural) turns such a network into a program for the Neural Engine: convolutions, sums, pools, curves and whatever else the engine is good at. Layers it does not know stay with the processor, and so do small networks, which would be done there before the engine is awake.
+
+No app gets a result that was not checked. Each new network first runs once on the engine and once on the processor with the same numbers, and is only used if both agree. If the engine stops the Mac twice, apps no longer get it. The service reads networks from strangers, so it runs without any rights.
+
+The engine has not run these programs on a real Mac yet. In the virtual machine the processor takes its place, and the driver's own checks accept the programs.
+
 ## My Mac and updates
 
 My Mac is an ordinary app without root. `own-mac` writes its settings to the kernel, and accepts only a fixed list of them.
