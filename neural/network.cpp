@@ -10,7 +10,7 @@ namespace engine {
 namespace {
 constexpr float INF = std::numeric_limits<float>::infinity();
 enum : int { ADD = 0, AVERAGE = 1, JOIN = 2, CONV = 3, DEPTHWISE = 4, DEQUANTIZE = 6, FULL = 9, LOGISTIC = 14, MAX_POOL = 17, MUL = 18, RELU = 19, RELU1 = 20, RELU6 = 21,
-	RESHAPE = 22, TANH = 28, MEAN = 31, PAD = 32, SQUEEZE = 34, SUB = 36, EXPAND = 50, MAXIMUM = 65, MINIMUM = 66, QUANTIZE = 72, SPLIT = 87, HARD_SWISH = 99 };
+	RESHAPE = 22, TANH = 28, MEAN = 31, PAD = 32, SQUEEZE = 34, SUB = 36, EXPAND = 50, MAXIMUM = 65, MINIMUM = 66, PRELU = 71, QUANTIZE = 72, SPLIT = 87, HARD_SWISH = 99 };
 
 bool quant(int k) { return k == QUANT8 || k == QUANT8_SIGNED; }
 bool kept(const Operand &o) { return o.life == KEPT_COPY || o.life == KEPT_POOL; }
@@ -305,6 +305,44 @@ class Maker {
 		return true;
 	}
 
+	// Below zero each channel has a slope of its own. relu(x) - slope * relu(-x), from what the engine has
+	bool slope(const Layer &l) {
+		int x, y;
+		if (l.in.size() != 2 || l.out.size() != 1 || !source(l.in[0], x))
+			return no("too few inputs");
+		const Operand &k = op(l.in[1]), &o = op(l.out[0]);
+		const Dims d = p.values[x].dims;
+		const uint64_t n = count(k);
+		if (!kept(k) || !type(l.in[1]) || (n != 1 && (n != d.c || k.dims.back() != int(d.c))) || k.size < n * width(k.kind))
+			return no("a slope that is not one for each channel");
+		std::vector<float> a(d.c);
+		bool below = false;
+		for (uint32_t c = 0; c < d.c; c++) {
+			a[c] = number(k, n == 1 ? 0 : c), below |= a[c] < 0;
+			if (!std::isfinite(a[c]) || std::abs(a[c]) > 64)
+				return no("a wild slope");
+		}
+		if (!target(l.out[0], y) || !(p.values[y].dims == d))
+			return no("a result of another size");
+		auto times = [&](int from, After after, auto f) {
+			const int to = make(d);
+			Step &s = step(Step::CONV, from, to);
+			s.conv.depthwise = true, s.conv.after = after;
+			for (uint32_t c = 0; c < d.c; c++)
+				s.conv.weights.push_back(f(c));
+			return to;
+		};
+		const int up = make(d);
+		step(Step::ACT, x, up).after = {Table::relu};
+		const int down = below ? times(times(x, {Table::relu}, [](uint32_t) { return -1.f; }), {}, [&](uint32_t c) { return a[c]; }) : times(x, {Table::relu}, [&](uint32_t c) { return -a[c]; });
+		const After more = quant(o.kind) ? limits(range(o)) : After{};
+		const int to = before(y, more);
+		Step &s = step(Step::TWO, up, to);
+		s.in2 = down, s.two = Two::sub;
+		finish(to, y, more);
+		return true;
+	}
+
 	bool same(const Layer &l) {	// Another shape, the same numbers in the same order
 		int x;
 		Dims d;
@@ -493,6 +531,7 @@ public:
 		case SPLIT: return split(l);
 		case PAD: return pad(l);
 		case RELU: return alone(l, {Table::relu}, {0, INF});
+		case PRELU: return slope(l);
 		case RELU1: return alone(l, {Table::clip, -1, 1}, {-1, 1});
 		case RELU6: return alone(l, {Table::relu6}, {0, 6});
 		case LOGISTIC: return alone(l, {Table::sigmoid}, {0, 1});
