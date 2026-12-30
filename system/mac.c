@@ -438,7 +438,7 @@ static void look(void)
 			char size[24], sum[65];
 			u->number = atol(n);
 			u->ok = word(&at, size, sizeof size) && word(&at, sum, sizeof sum) && word(&at, u->kernel, sizeof u->kernel) &&
-				!strcmp(u->kernel, kernel) && (u->b[2049] == 1 || u->b[2048] < 2);
+				!strcmp(u->kernel, kernel) && (u->b[2049] == 1 || u->b[2048] < 2 || in == b[7]);	/* The one that runs now is fine, also when it took two starts */
 		}
 		u->b[2047] = last;
 	}
