@@ -437,10 +437,7 @@ public final class Main extends Activity {
 					askedPorts = now;
 				else if (name.equals("touch"))
 					askedFinger = now;
-				else if (name.equals("deep")) {
-					askedDeep = now;
-					ui.postDelayed(() -> { askedDeep = null; fill(); ask(); }, 90000);
-				} else
+				else if (!name.equals("deep"))
 					asked = now;
 				fill();
 				ask();
@@ -580,26 +577,14 @@ public final class Main extends Activity {
 		deep();
 	}
 
-	private String askedDeep;
-
+	/* Deep sleep is not offered yet: a Mac that does not come back from it has to be turned off by hand. Where it is on already it can be turned off */
 	private void deep() {
-		String state = now.get("sleep.deep");
-		if (state == null)
+		if (!"yes".equals(now.get("sleep.deep")))
 			return;
 		LinearLayout c = card(), buttons = look.row();
 		buttons.setPadding(0, look.px(16), 0, 0);
-		if (askedDeep != null) {
-			title(c, askedDeep, null);
-			return;
-		}
-		if (state.equals("yes")) {
-			title(c, "Deep sleep is on", "Nearly everything is off while the Mac sleeps.");
-			buttons.addView(look.button("Use light sleep", false, () -> answer("deep", "off", "Light sleep is on.")));
-		} else {
-			title(c, "Deep sleep", (state.equals("failed") ? "This Mac did not come back from it, so it uses light sleep." : state.equals("refused") ? "The last try did not start, so the Mac uses light sleep." : "Uses less battery than light sleep.") +
-				" The test takes about a minute: the screen goes dark and comes back by itself. If it is still dark after two minutes, hold the power button until the Mac turns off and start it again. Save your work first.");
-			buttons.addView(look.button(state.equals("-") ? "Test it now" : "Test it again", false, () -> answer("deep", "try", "The screen goes dark in a moment.")));
-		}
+		title(c, "Deep sleep is on", "Nearly everything is off while the Mac sleeps.");
+		buttons.addView(look.button("Use light sleep", false, () -> answer("deep", "off", "Light sleep is on.")));
 		c.addView(buttons);
 	}
 

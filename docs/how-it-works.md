@@ -47,7 +47,7 @@ If Setup cannot read the values of your speakers, they stay off. Headphones do n
 
 The Secure Enclave takes the picture of a finger, compares it and keeps it. [`own-finger`](../finger) only hears whether it was one of yours, and tells Android. It unlocks the screen, but not the keys of apps.
 
-The enclave has one store for every system on the Mac. Adding a finger writes to it, also to a record that macOS made, and that cannot be taken back. So Touch ID is experimental and off, and the kernel refuses every write, until you turn it on in My Mac. That choice is made at the start and cannot be changed by a program later. While it is off, the enclave's driver is not even loaded, except for the test of deep sleep, which has to put the enclave to sleep too. It has been tried on one Mac so far, and Touch ID in macOS went on working there.
+The enclave has one store for every system on the Mac. Adding a finger writes to it, also to a record that macOS made, and that cannot be taken back. So Touch ID is experimental and off, and the kernel refuses every write, until you turn it on in My Mac. That choice is made at the start and cannot be changed by a program later. While it is off, the enclave's driver is not even loaded, except where deep sleep is on, which has to put the enclave to sleep too. It has been tried on one Mac so far, and Touch ID in macOS went on working there.
 
 ## The camera
 
