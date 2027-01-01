@@ -22,7 +22,7 @@ const N: usize = 480;
 const BAD: u32 = Health::FAILSAFE | Health::NO_PARAMS | Health::CHANNEL_MISMATCH | Health::MODEL_FAULT;
 /// Never louder than this below full, in decibels, until these speakers have proven themselves
 const TOP: u32 = 6;
-/// The six speakers of the 15-inch Mac: nobody has heard them with this yet, so they stay at half of that
+/// The six speakers of the 15-inch Mac: hardly anybody has heard them with this yet, so they stay at half of that
 const TOP_LARGE: u32 = 12;
 const FIRST: u32 = 20;
 const STATE: &str = "/metadata/own-speaker";
@@ -93,6 +93,8 @@ fn guard(mut k: Box<dyn Kernel + Send>, expect: Expect, pretend: bool) {
         match sup.tick(obs, k.as_mut()) {
             Ok(Event::Granted) => { again.granted(t); static ONCE: AtomicBool = AtomicBool::new(false); if !ONCE.swap(true, SeqCst) { say("the speakers are open"); } }
             Ok(Event::Released { why }) => { again.released(t, true); if !(why.plugin_ok && why.amps_ok) { S.faults.fetch_add(1, SeqCst); } say(&format!("taken back: beat {} sound {} amplifiers {}", why.heartbeat_fresh, why.plugin_ok, why.amps_ok)); }
+            // The kernel always refuses the first time after a sleep. Nothing was open then, so nothing went wrong
+            Ok(Event::Lapsed) if !was => { again.released(t, false); },
             Ok(Event::Lapsed) => { again.released(t, true); S.faults.fetch_add(1, SeqCst); say("the permission ran out"); }
             Ok(Event::Idle) => { again.released(t, false); again.idle(); }
             Ok(_) => {}
@@ -191,7 +193,9 @@ fn main() {
     let mut voice = None;
     'speakers: {
         let Some(blob) = blob.filter(|_| mac.is_some() || pretend) else { say("no speakers"); break 'speakers };
-        if broken >= 2 || number("faults").unwrap_or(0) >= 2 { say("left out, it ended badly twice"); break 'speakers }
+        if number("faults").unwrap_or(0) >= 2 { say("left out, an amplifier reported a fault twice"); break 'speakers }
+        // Somebody may have turned the Mac off while it played. So they stay off for this start only, and the next one tries again
+        if broken >= 2 { keep("starts", 1); say("left out for this start, the last two ended while it played"); break 'speakers }
         let scales = match blob_full_scales(&blob) { Ok(s) => s, Err(e) => { say(&e); break 'speakers } };
         let v = Voice::load(blob, board);
         if let Some(e) = v.engine.load_error() { say(&format!("no protection: {e:?}")); break 'speakers }

@@ -28,7 +28,7 @@ struct Job: Codable {
   private func ready(_ mac: Mac, google: Bool, progress: (Double) -> Void) throws -> Pack {
     let fm = FileManager.default, folder = URL(fileURLWithPath: parts), p = try Pack.read(folder), from = URL(fileURLWithPath: system)
     guard p.fits(mac) else { throw Problem("Hackbook does not work on this Mac yet. Nothing was changed.") }
-    guard p.tried(mac) || agreed else { throw Problem("Nobody has tried this Mac or its version of macOS yet, and that was not accepted.") }
+    guard p.tried(mac) || agreed else { throw Problem("This Mac or its version of macOS has hardly been tried yet, and that was not accepted.") }
     try p.check(folder)
     let all = Double(p.google.images.reduce(0) { $0 + $1.size })
     var done = 0

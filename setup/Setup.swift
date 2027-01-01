@@ -252,7 +252,7 @@ struct Main: View {
       Button { m.agreed.toggle() } label: {
         HStack(alignment: .top, spacing: 14) {
           Image(systemName: m.agreed ? "checkmark.square.fill" : "square").font(.system(size: 20)).foregroundColor(m.agreed ? .primary1 : .variant)
-          Text(m.tried ? Main.terms : Main.terms + (m.mac?.large == true ? " Nobody has tried the 15-inch MacBook Air yet. Its speakers use the limits from your macOS and stay quieter, but that has not been heard on a real one." : " Nobody has tried your version of macOS yet.")).font(.text(14)).foregroundColor(.on).lineSpacing(3).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+          Text(m.tried ? Main.terms : Main.terms + (m.mac?.large == true ? " The 15-inch MacBook Air has only been tried once. Sound, the microphone and the lock screen had problems there, and it sometimes froze. Its speakers use the limits from your macOS and stay quieter." : " Nobody has tried your version of macOS yet.")).font(.text(14)).foregroundColor(.on).lineSpacing(3).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
         }.padding(18).frame(maxWidth: .infinity, alignment: .leading).background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(.white)).contentShape(Rectangle())
       }.buttonStyle(.plain).disabled(m.busy).accessibilityAddTraits(m.agreed ? .isSelected : [])
       secret

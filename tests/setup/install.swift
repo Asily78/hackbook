@@ -115,9 +115,9 @@ func why(_ f: () throws -> Void) -> String { do { try f(); return "" } catch { r
     try job(15 * GB); start(); try untouched("too large", "enough free space")
     try job()
     for b in ["J814", "J999", ""] { mac.board = b; start(); try untouched("a Mac nobody has tried", "does not work on this Mac") }
-    mac.board = "J815"; start(); try untouched("the 15-inch Mac, not agreed", "Nobody has tried")
+    mac.board = "J815"; start(); try untouched("the 15-inch Mac, not agreed", "hardly been tried")
     mac.board = "J813"
-    mac.build = "1A2"; start(); try untouched("another macOS", "Nobody has tried")
+    mac.build = "1A2"; start(); try untouched("another macOS", "hardly been tried")
     agreed = true; try job(); start(); try untouched("another macOS, agreed, but the list is for the first one", "startup files of macOS")
     agreed = false; try job(); mac.build = "1A1"
     for (f, reason) in [(old.appendingPathComponent("preboot/restore/Firmware/dcp.im4p"), "startup files of macOS"), (old.appendingPathComponent("recovery/" + Source.image), "startup files of macOS"), (system.appendingPathComponent("vendor.img"), "is not complete"), (parts.appendingPathComponent("stage2.bin"), "Setup is damaged"), (parts.appendingPathComponent("metadata.z"), "Setup is damaged")] {
