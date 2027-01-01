@@ -2,6 +2,7 @@
 /* What the app My Mac may not read or change by itself. It listens for this one app:
  * "get" answers with lines "name value", "set name value" changes one thing and remembers it for the next start,
  * "update size sum version kernel" and the bytes after it put an update beside the system, "undo" takes the last one back,
+ * "log" gives the latest messages of the system, for a report the person wants to send,
  * "test" gives the video decoder and the Neural Engine their test work again and "restart" restarts. */
 #include "sha.h"
 #define APP "io.github.asily78.mymac "
@@ -653,6 +654,14 @@ int main(void)
 					snprintf(p, sizeof p, "/metadata/own-chips/%s", old[i]), unlink(p);
 				run("/system/bin/sh", "/vendor/bin/own-chips.sh", NULL, NULL);
 				dprintf(c, "yes\n");
+				_exit(0);
+			}
+		} else if (!strcmp(text, "log")) {
+			if (!(busy = fork())) {
+				static char all[1 << 20];
+				long size = syscall(__NR_syslog, 3, all, (long)sizeof all);	/* Reads it and leaves it there */
+				for (long at = 0, w; at < size && (w = write(c, all + at, size - at)) > 0; at += w)
+					;
 				_exit(0);
 			}
 		} else if (!strcmp(text, "restart")) {

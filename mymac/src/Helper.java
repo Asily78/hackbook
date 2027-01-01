@@ -32,6 +32,11 @@ final class Helper {
 		return ask(word).startsWith("yes");
 	}
 
+	/** The latest messages of the system, for Report */
+	static String log() {
+		return ask("log");
+	}
+
 	/** Hands over a new system. What went wrong, or "yes" */
 	static String update(File f, Update u, String kernel) {
 		return ask("update " + u.size + " " + u.sum + " " + u.version + " " + kernel, f).trim();

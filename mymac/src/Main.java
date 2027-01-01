@@ -4,7 +4,9 @@ package io.github.asily78.mymac;
 import android.app.Activity;
 import android.app.ActivityManager;
 import android.content.Intent;
+import android.content.res.ColorStateList;
 import android.content.res.Configuration;
+import android.graphics.Typeface;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
@@ -13,11 +15,16 @@ import android.os.Looper;
 import android.os.StatFs;
 import android.os.SystemClock;
 import android.os.SystemProperties;
+import android.text.Editable;
+import android.text.InputFilter;
+import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
+import android.widget.CheckBox;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -337,6 +344,7 @@ public final class Main extends Activity {
 			change(big, n < 0 ? "–" : String.format(Locale.ROOT, "%.1f W", n / 1e6));
 			change(small, n < 0 ? "No sensor" : "The whole Mac");
 		});
+		report();
 	}
 
 	private interface Tile { void now(Look.Ring ring, TextView big, TextView small); }
@@ -369,6 +377,103 @@ public final class Main extends Activity {
 		LinearLayout.LayoutParams p = look.share(1);
 		p.setMarginEnd(look.px(12));
 		row.addView(l, p);
+	}
+
+	// A report to the project. Nothing is sent before the tick, which is never set at first, and the click
+
+	private String words = "", told;
+	private boolean writing, agreed, sending;
+
+	private void report() {
+		LinearLayout c = card(), buttons = look.row();
+		buttons.setPadding(0, look.px(16), 0, 0);
+		title(c, "Report a problem", told != null ? told : "Tell the project what went wrong. After a freeze, start macOS and use Last start report in Hackbook Setup instead.");
+		if (!writing) {
+			buttons.addView(look.button("Write a report", false, () -> report(true, null)));
+			c.addView(buttons);
+			return;
+		}
+		EditText e = new EditText(this);
+		e.setText(words);
+		e.setHint("What went wrong? (optional)");
+		e.setTextSize(14);
+		e.setTypeface(Typeface.create("google-sans-flex", Typeface.NORMAL));
+		e.setTextColor(look.text);
+		e.setHintTextColor(look.soft);
+		e.setBackground(look.shape(look.back, 12));
+		e.setPadding(look.px(16), look.px(14), look.px(16), look.px(14));
+		e.setFilters(new InputFilter[] {new InputFilter.LengthFilter(2000)});
+		e.setEnabled(!sending);
+		e.addTextChangedListener(new TextWatcher() {
+			@Override public void beforeTextChanged(CharSequence s, int a, int b, int n) {}
+			@Override public void onTextChanged(CharSequence s, int a, int b, int n) {}
+			@Override public void afterTextChanged(Editable s) { words = s.toString(); }
+		});
+		LinearLayout.LayoutParams p = look.wide();
+		p.topMargin = look.px(16);
+		c.addView(e, p);
+		TextView send = look.button(sending ? "Sending…" : "Send", true, this::send);
+		CheckBox b = new CheckBox(this);
+		b.setText("I want to send this report to the Hackbook project. It has the latest messages of the system, the model of my Mac, the state of its drivers, the version of Hackbook, and what I wrote above. "
+			+ "The network names, addresses and serial numbers My Mac recognises are taken out. Only the project can read it, and it is deleted after 90 days.");
+		b.setTextSize(14);
+		b.setTypeface(Typeface.create("google-sans-flex", Typeface.NORMAL));
+		b.setTextColor(look.text);
+		b.setButtonTintList(ColorStateList.valueOf(look.primary));
+		b.setPadding(look.px(8), 0, 0, 0);
+		b.setChecked(agreed);
+		b.setEnabled(!sending);
+		b.setOnCheckedChangeListener((v, on) -> {
+			agreed = on;
+			ready(send);
+		});
+		c.addView(b, p);
+		ready(send);
+		buttons.addView(send);
+		if (!sending)
+			buttons.addView(look.button("Not now", false, () -> report(false, null)));
+		c.addView(buttons);
+	}
+
+	private void ready(TextView send) {
+		send.setEnabled(agreed && !sending);
+		send.setAlpha(agreed && !sending ? 1 : .38f);
+	}
+
+	private void report(boolean open, String said) {
+		writing = open;
+		agreed = agreed && open && said != null;	/* Each report is asked for anew */
+		told = said;
+		if (!open)
+			words = "";
+		if (at == 0)
+			fill();
+	}
+
+	private void send() {
+		if (!agreed || sending)
+			return;
+		sending = true;
+		fill();
+		String said = words;
+		new Thread(() -> {
+			boolean done = false;
+			try {
+				StringBuilder state = new StringBuilder();
+				Map<String, String> m = Helper.get();
+				for (String k : new java.util.TreeSet<>(m.keySet()))
+					state.append(k).append(' ').append(m.get(k)).append('\n');
+				Report.send(SystemProperties.get("debug.hackbook.report", Report.PLACE), m.getOrDefault("update.version", ""), Build.MODEL, said, state.toString(), Helper.log());
+				done = true;
+			} catch (Exception e) {
+				// Said below
+			}
+			boolean sent = done;
+			ui.post(() -> {
+				sending = false;
+				report(!sent, sent ? "Thank you. The report was sent." : "The report was not sent. Check the internet connection and try again.");
+			});
+		}).start();
 	}
 
 	// Display
