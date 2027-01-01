@@ -5,7 +5,7 @@ set -eu
 cd "$(dirname "$0")"; app="$1/Hackbook Setup.app"; c="$app/Contents"; r="$c/Resources"
 [ ! -e "$app" ] || { echo "$app is already there"; exit 1; }
 mkdir -p "$c/MacOS" "$r/Licenses"
-swiftc -O -parse-as-library -swift-version 5 -target arm64-apple-macos14 Core.swift Disk.swift Own.swift Startup.swift Job.swift Speakers.swift System.swift Look.swift Guide.swift Setup.swift -o "$c/MacOS/Hackbook Setup" 2>&1 | { grep -E "error:|swift:.*warning:" || true; } &
+swiftc -O -parse-as-library -swift-version 5 -target arm64-apple-macos14 Core.swift Disk.swift Own.swift Startup.swift Job.swift Speakers.swift System.swift Sent.swift Look.swift Guide.swift Setup.swift -o "$c/MacOS/Hackbook Setup" 2>&1 | { grep -E "error:|swift:.*warning:" || true; } &
 sh finish/build.sh "$r/hackbook.app" &
 sh tools.sh "$r/Tools" &
 python3 pack.py "$r/Parts" ${2:-} &

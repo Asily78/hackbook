@@ -3,14 +3,14 @@
 import IOKit.ps
 import SwiftUI
 
-enum Page { case welcome, size, ready, work, done, home, ask, problem }
+enum Page { case welcome, size, ready, work, done, home, ask, report, problem }
 enum Action: String {
   case update, report, remove
   var title: String { switch self { case .update: "Update GooglebookOS?"; case .report: "Get the last start report?"; case .remove: "Delete GooglebookOS?" } }
   var text: String {
     switch self {
     case .update: "Setup copies the newer files of this app. Everything you saved in GooglebookOS stays."
-    case .report: "It says how far GooglebookOS came at its last start. It is saved on this Mac and sent to nobody."
+    case .report: "It says how far GooglebookOS came at its last start. It is saved on this Mac. Nothing is sent unless you choose to."
     case .remove: "GooglebookOS and everything saved in it is deleted, and macOS gets the space back. This cannot be undone."
     }
   }
@@ -44,6 +44,10 @@ enum Here {
   @Published var size = Double(Space.least)
   @Published var agreed = false
   @Published var made: Made?
+  @Published var send = false  // Never ticked at first
+  @Published var sent = false
+  @Published var words = ""
+  var folder: URL?  // The report that was just made
   var mac: Mac?, pack: Pack?, space: Space?
   private var task: Task<Void, Never>?
   struct Check { let icon, name, text: String; var ok = true }
@@ -115,15 +119,30 @@ enum Here {
     let p = password
     switch action {
     case .update: check { self.update() }
-    case .report: small { try Model.report(p) } then: { NSWorkspace.shared.open(Here.reports) }
+    case .report:
+      let to = Model.next()
+      small { try Model.report(p, to) } then: {
+        if Sent.place.isEmpty { NSWorkspace.shared.open(Here.reports) } else { (self.folder, self.send, self.sent, self.words, self.page) = (to, false, false, "", .report) }
+      }
     case .remove: small { try Job.asAdministrator(["remove", NSUserName()], password: p) } then: {}
     }
   }
-  nonisolated static func report(_ password: String) throws {
-    let all = try Job.asAdministrator(["report"], password: password).filter { $0.hasPrefix("=") }.compactMap { Data(base64Encoded: String($0.dropFirst())) }
+  func sendReport() {
+    guard send, !busy, let folder else { return }
+    (busy, wrong) = (true, "")
+    let version = made?.version ?? "", board = mac?.board ?? "", system = mac.map { "\($0.system) (\($0.build))" } ?? "", words = words
+    Task {
+      do { try await Sent(folder: folder, hackbook: version, mac: board, macos: system, words: words).send(); sent = true } catch { wrong = error.localizedDescription }
+      busy = false
+    }
+  }
+  nonisolated static func next() -> URL {
     let day = DateFormatter()
     day.dateFormat = "yyyy-MM-dd HH.mm"
-    let to = Here.reports.appendingPathComponent(day.string(from: Date()))
+    return Here.reports.appendingPathComponent(day.string(from: Date()))
+  }
+  nonisolated static func report(_ password: String, _ to: URL) throws {
+    let all = try Job.asAdministrator(["report"], password: password).filter { $0.hasPrefix("=") }.compactMap { Data(base64Encoded: String($0.dropFirst())) }
     try FileManager.default.createDirectory(at: to, withIntermediateDirectories: true)
     for (n, d) in zip(["Loader.txt", "GooglebookOS.txt"], all) { try (d.isEmpty ? Data("Nothing was written here.\n".utf8) : d).write(to: to.appendingPathComponent(n)) }
   }
@@ -201,6 +220,7 @@ struct Main: View {
     case .work: "gearshape"
     case .done: "power"
     case .ask: m.action.icon
+    case .report: m.sent ? "checkmark" : "doc.text"
     case .problem: "exclamationmark"
     }
   }
@@ -213,6 +233,7 @@ struct Main: View {
     case .done: "One last step"
     case .home: "GooglebookOS is on this Mac"
     case .ask: m.action.title
+    case .report: m.sent ? "Thank you" : "The report is ready"
     case .problem: "That did not work"
     }
   }
@@ -225,6 +246,7 @@ struct Main: View {
     case .done: ""
     case .home: m.newer ? "A newer version is in this app." : "Hold the power button when you turn on your Mac to choose a system."
     case .ask: m.action.text
+    case .report: m.sent ? "The report was sent." : "It is saved on this Mac. You can also send it, so that we can find out what went wrong."
     case .problem: m.error
     }
   }
@@ -271,9 +293,23 @@ struct Main: View {
     case .ask:
       secret
       if m.busy { HStack(spacing: 12) { ProgressView().controlSize(.small); Text("One moment").font(.text(14)).foregroundColor(.variant) } }
+    case .report:
+      if !m.sent {
+        Group {
+          if picture { Text("What went wrong? (optional)").foregroundColor(.variant) } else { TextField("What went wrong? (optional)", text: $m.words, axis: .vertical).textFieldStyle(.plain).lineLimit(1...4).disabled(m.busy) }
+        }.font(.text(16)).padding(16).frame(maxWidth: .infinity, alignment: .leading).overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.outline, lineWidth: 1))
+        Button { m.send.toggle() } label: {
+          HStack(alignment: .top, spacing: 14) {
+            Image(systemName: m.send ? "checkmark.square.fill" : "square").font(.system(size: 20)).foregroundColor(m.send ? .primary1 : .variant)
+            Text(Main.sending).font(.text(14)).foregroundColor(.on).lineSpacing(3).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+          }.padding(18).frame(maxWidth: .infinity, alignment: .leading).background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(.white)).contentShape(Rectangle())
+        }.buttonStyle(.plain).disabled(m.busy).accessibilityAddTraits(m.send ? .isSelected : [])
+        Text(m.wrong.isEmpty ? " " : m.wrong).font(.text(12)).foregroundColor(.bad).fixedSize(horizontal: false, vertical: true)
+      }
     case .problem: EmptyView()
     }
   }
+  static let sending = "I want to send this report to the Hackbook project. It has the log of the last start, the model of my Mac, the versions of macOS and Hackbook, and what I wrote above. Setup took out the network names, addresses and serial numbers it recognised. Only the project can read it, and it is deleted after 90 days."
   static let terms = "GooglebookOS belongs to Google and is made for its own laptops. Google does not support this and its terms do not allow it. I use it only for myself and at my own risk, and I have a backup."
   @ViewBuilder var buttons: some View {
     switch m.page {
@@ -299,6 +335,13 @@ struct Main: View {
       Button("Back") { (m.password, m.page) = ("", m.made == nil ? .welcome : .home) }.buttonStyle(Pill(kind: .text)).disabled(m.busy)
       Spacer()
       Button(m.action.button) { m.act() }.buttonStyle(Pill(kind: m.action == .remove ? .danger : .filled)).keyboardShortcut(m.action == .remove ? nil : .defaultAction).disabled(m.busy || m.password.isEmpty)
+    case .report:
+      Button("Show the files") { NSWorkspace.shared.open(m.folder ?? Here.reports) }.buttonStyle(Pill(kind: .text))
+      Spacer()
+      if m.sent { Button("Close") { m.page = .home }.buttonStyle(Pill()).keyboardShortcut(.defaultAction) } else {
+        Button("Not now") { (m.wrong, m.page) = ("", .home) }.buttonStyle(Pill(kind: .text)).disabled(m.busy)
+        Button(m.busy ? "Sending" : "Send") { m.sendReport() }.buttonStyle(Pill()).disabled(m.busy || !m.send)
+      }
     case .problem:
       Spacer()
       Button("Back") { m.page = m.made != nil ? .home : .welcome; m.look() }.buttonStyle(Pill()).keyboardShortcut(.defaultAction)
@@ -339,6 +382,7 @@ struct Main: View {
     for i in Guide.steps.indices { moment = Guide.from(i) + Guide.still[i]; save("5-last-\(i + 1)") }
     (m.page, m.made) = (.home, Made(macos: "", boot: "", files: "", data: "", version: "0")); save("6-home")
     (m.page, m.action) = (.ask, .remove); save("7-delete")
+    m.page = .report; save("7-report"); m.send = true; save("7-report-ticked"); m.sent = true; save("7-report-sent")
     (m.page, m.error) = (.problem, "The download stopped. Check the internet connection and try again. It goes on where it was."); save("8-problem")
   }
 }

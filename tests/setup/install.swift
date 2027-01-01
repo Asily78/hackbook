@@ -182,6 +182,7 @@ func why(_ f: () throws -> Void) -> String { do { try f(); return "" } catch { r
     check(Disk.clean("wifi: SSID: \"My Home\", BSSID=aa:bb:cc:dd:ee:ff ssid=Home2 at 192.168.1.20 and fe80::1a2b:3c4d")
       == "wifi: SSID: (name), BSSID=(name) ssid=(name) at (address) and (address)", "a report without names and addresses")
     check(Disk.clean("serialno=HB0011223344 a@b.example.com 11:22:33:44:55:66") == "serialno=(serial) (mail) (address)", "a report without numbers")
+    check(Disk.clean("bd_addr:11:22:33:44:55:66, id:11:22:33:44:55:66") == "bd_addr:(address), id:(address)", "a report without the addresses behind a word")
     let kept = "6,318,42469,-;platform 420000000.ane: pci 0000:01:00.0 android::hardware::Foo\nfirmware 1.2.3.4 at 12:34:56 HID 0019:05AC:035B.0005\n38812c000.serial: ttydc0 at MMIO32"
     check(Disk.clean(kept) == kept, "a report keeps the rest")
 
