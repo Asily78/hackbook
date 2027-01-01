@@ -50,7 +50,7 @@ GooglebookOS is not open source, and Google's terms do not allow it on other com
 
 Did you try it on a 15-inch MacBook Air or a MacBook Pro? [This form](https://github.com/Asily78/hackbook/issues/new?template=macbook.yml) has a short list to go through.
 
-If something breaks, open Last start report in Setup and add it to an [issue](https://github.com/Asily78/hackbook/issues). Setup takes out the network names, addresses and serial numbers it recognises. Read it once more before you post it.
+If something breaks, open Last start report in Setup and add it to an [issue](https://github.com/Asily78/hackbook/issues). Setup takes out the network names, addresses and serial numbers it recognises. Read it once more before you post it. Or click Send, there or in My Mac. That takes a tick of yours each time, and what arrives is not public. It is kept for 90 days. No report is sent by itself.
 
 ## Credits
 

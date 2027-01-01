@@ -13,6 +13,8 @@ with tarfile.open(tar) as t:
     if "vendor/etc/own/test.sh" in t.getnames() and "--test" not in sys.argv: sys.exit("These parts are for the virtual machine. Run system/build.sh without QEMU.")
     version = t.extractfile("vendor/etc/own/version").read().decode().strip()
 kernel = (W / "own/kernel").read_text().strip()
+# Earlier kernels that the same layer runs on. Only add one when nothing in the layer needs what is new in the kernel
+if "--test" not in sys.argv: kernel = " ".join(dict.fromkeys([kernel, *(l.split()[0] for l in (HERE / "kernels.txt").read_text().splitlines() if l.strip())]))
 notes = [l.strip() for l in Path(args[1]).read_text().splitlines() if l.strip()] if len(args) > 1 else []
 out.mkdir(parents=True, exist_ok=True)
 image = out / f"hackbook-{version}.img"

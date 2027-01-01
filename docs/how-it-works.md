@@ -80,3 +80,9 @@ The partition has two places for updates. A new one goes to the place that is no
 ## Security
 
 Compared with a real Googlebook, some protection is missing. SELinux only reports at first, because Google's rules were made for another computer. A switch in My Mac puts the rules together again with [our additions](../system/own-protect.sh) and loads them. They count for apps then, while the system's own programs still only report. A restart always begins without them, and they are switched off again if the desktop does not last. The keys that protect your files are kept in software, not in a security chip. Google's check of the system at startup does not cover our changes. Do not use this for anything that needs strong protection.
+
+## Reports
+
+Setup and My Mac can send a report when somebody ticks the box and clicks Send. Nothing is sent otherwise. [`report/worker.js`](../report/worker.js) keeps it for 90 days at Cloudflare, without anything about the sender, and gives it out only to whoever has the key.
+
+My Mac looks for updates on GitHub once a day. GitHub counts how often a file was fetched, and [`report/users.sh`](../report/users.sh) reads that number. It says nothing about who it was.
