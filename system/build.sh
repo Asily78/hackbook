@@ -20,4 +20,5 @@ $llvm/clang --target=aarch64-linux-android35 --sysroot=$work/gpu/sr -Wall -Os -f
 rm -rf $work/rd/mods; python3 order.py $work/out $work/rd/mods
 print -l cfg80211 own_keylight snd_aloop uvcvideo own_camera vhci_hcd ${QEMU:+padtest} > $work/rd/mods/always
 python3 first.py; python3 layer.py
-cp $work/out/arch/arm64/boot/Image cmdline $work/parts/; cp $work/out/arch/arm64/boot/dts/apple/t8142-j813.dtb $work/parts/mac.dtb; cp $work/out/arch/arm64/boot/dts/apple/t8142-j815.dtb $work/parts/mac15.dtb
+cp $work/out/arch/arm64/boot/Image cmdline $work/parts/
+for b in t8142-{j813,j815,j704} t6050-{j714,j716}{s,c}; do cp $work/out/arch/arm64/boot/dts/apple/$b.dtb $work/parts/${b#*-}.dtb; done	# See setup/Kinds.swift

@@ -1,20 +1,21 @@
 # Hackbook
 
-GooglebookOS on a MacBook Air with M5, started directly from the disk. macOS stays next to it.
+GooglebookOS on MacBooks with M5, started directly from the disk. macOS stays next to it.
 
 ![The page of Hackbook Setup where you choose the size](docs/pictures/setup.png)
 
 I have it running on one Mac, a 13-inch MacBook Air with macOS 27.3 beta (26C5035r). More pictures are on the [website](https://asily78.github.io/hackbook/).
 
 > [!WARNING]
-> Setup changes the partitions of your disk. It has done a full installation on my 13-inch MacBook Air, and on no other Mac so far. Have a backup, and a second Mac that could restore yours.
+> Setup changes the partitions of your disk. It is an early version. Have a backup, and a second Mac that could restore yours.
 
 ## State
 
 | | |
 | --- | --- |
 | Works | desktop and apps, keyboard, trackpad, graphics, Wi-Fi, speakers, headphones, microphones, camera, Bluetooth, brightness, keyboard light, USB-C devices and monitors, battery, video decoder, sleep |
-| Only tried once so far | the 15-inch model |
+| Macs | MacBook Air 13-inch and 15-inch with M5 |
+| Experimental Macs | MacBook Pro with M5, M5 Pro and M5 Max. Nobody has started Hackbook on one yet, and their speakers stay off |
 | Experimental | Touch ID, off until you turn it on. The Neural Engine for apps, whose own test has passed on the 13-inch |
 | Missing | Thunderbolt, deep sleep |
 
@@ -26,7 +27,7 @@ Android's rules for apps (SELinux) are off until you turn them on in My Mac, and
 
 ## Installing
 
-You need a MacBook Air with M5, macOS 27, about 50 GB of free space, and the power adapter. On the 15-inch model the speakers start very quiet and stay below half of full volume.
+You need a MacBook with M5, macOS 27, about 50 GB of free space, and the power adapter. On the 15-inch MacBook Air the speakers start very quiet and stay below half of full volume.
 
 1. Get `Hackbook-Setup.zip` from the [releases](https://github.com/Asily78/hackbook/releases). You can also [build it](docs/building.md) yourself.
 2. Open Hackbook Setup. macOS blocks it the first time, because I don't have a paid Apple developer account. Go to System Settings, Privacy & Security, and click Open Anyway.
@@ -45,9 +46,9 @@ GooglebookOS is not open source, and Google's terms do not allow it on other com
 
 ## The code
 
-[How it works](docs/how-it-works.md) explains the disk, the start and the drivers. [Building](docs/building.md) has the tools and the tests. The installer is in `setup`, My Mac in `mymac`, the start and the services in `system`, and the patches for Linux and Mesa in `kernel` and `graphics`.
+[How it works](docs/how-it-works.md) explains the disk, the start and the drivers, and [Models](docs/models.md) the work for M2 and M4. [Building](docs/building.md) has the tools and the tests. The installer is in `setup`, My Mac in `mymac`, the start and the services in `system`, and the patches for Linux and Mesa in `kernel` and `graphics`.
 
-Did you try it on a 15-inch MacBook Air? [This form](https://github.com/Asily78/hackbook/issues/new?template=macbook-air-15.yml) has a short list to go through.
+Did you try it on a 15-inch MacBook Air or a MacBook Pro? [This form](https://github.com/Asily78/hackbook/issues/new?template=macbook.yml) has a short list to go through.
 
 If something breaks, open Last start report in Setup and add it to an [issue](https://github.com/Asily78/hackbook/issues). Setup takes out the network names, addresses and serial numbers it recognises. Read it once more before you post it.
 

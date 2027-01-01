@@ -42,7 +42,7 @@ func why(_ f: () throws -> Void) -> String { do { try f(); return "" } catch { r
     for n in p0.google.images.map(\.name) + [System.changes, System.first, "Image", "mac.dtb"] { content[n] = Data((0..<40).map { _ in UInt8.random(in: 0...255) }) + Data(n.utf8) + Data(repeating: 5, count: 9 << 20); try content[n]!.write(to: system.appendingPathComponent(n)) }
     func pack(_ version: String) throws {
       let g = Google(url: "https://localhost/", size: 0, need: 0, images: p0.google.images.map { .init(name: $0.name, offset: 0, size: content[$0.name]!.count, sum: hex(SHA256.hash(data: content[$0.name]!))) })
-      try JSONEncoder().encode(Pack(boards: ["J813", "J815"], tried: ["J813"], builds: ["1A1"], version: version, files: p0.files, google: g)).write(to: parts.appendingPathComponent("pack.json"))
+      try JSONEncoder().encode(Pack(boards: ["J813", "J815", "J704"], tried: ["J813", "J815"], builds: ["1A1"], version: version, files: p0.files, google: g)).write(to: parts.appendingPathComponent("pack.json"))
     }
     try pack("1")
 
@@ -114,8 +114,8 @@ func why(_ f: () throws -> Void) -> String { do { try f(); return "" } catch { r
     if part == "refusals" {
     try job(15 * GB); start(); try untouched("too large", "enough free space")
     try job()
-    for b in ["J814", "J999", ""] { mac.board = b; start(); try untouched("a Mac nobody has tried", "does not work on this Mac") }
-    mac.board = "J815"; start(); try untouched("the 15-inch Mac, not agreed", "hardly been tried")
+    for b in ["J814", "J999", ""] { mac.board = b; start(); try untouched("a Mac without support", "does not work on this Mac") }
+    mac.board = "J704"; start(); try untouched("a Mac nobody has tried, not agreed", "hardly been tried")
     mac.board = "J813"
     mac.build = "1A2"; start(); try untouched("another macOS", "hardly been tried")
     agreed = true; try job(); start(); try untouched("another macOS, agreed, but the list is for the first one", "startup files of macOS")

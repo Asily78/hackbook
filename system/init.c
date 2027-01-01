@@ -370,6 +370,45 @@ static int screen(int i)
  * with them the display driver goes on alone. */
 static int monitors;
 
+/* The radios that are not Apple's own one. Their drivers stay out on every other Mac */
+static int broadcom(void)
+{
+	static int known = -1;
+	char b[2048], path[600];
+	int fd = known < 0 ? open("/sys/bus/pci/devices", O_RDONLY | O_DIRECTORY | O_CLOEXEC) : -1;
+	long n = fd < 0 ? 0 : syscall(__NR_getdents64, fd, b, sizeof b);
+	if (fd < 0)
+		return known > 0;
+	close(fd);
+	known = 0;
+	for (long i = 0; i < n; i += ((struct entry *)(b + i))->len) {
+		snprintf(path, sizeof path, "/sys/bus/pci/devices/%s/vendor", ((struct entry *)(b + i))->name);
+		char *s = ((struct entry *)(b + i))->name[0] == '.' ? NULL : slurp(path, NULL);
+		known |= s && !strncmp(s, "0x14e4", 6);
+		free(s);
+	}
+	return known;
+}
+
+/* M5 Pro and M5 Max have the same radio as the M5 behind another bridge, and drivers of their own for it. Both pairs ask for the same numbers */
+static int ours(const char *name)
+{
+	static int big = -1;
+	if (big < 0) {
+		size_t n = 0;
+		char *s = slurp("/proc/device-tree/compatible", &n);
+		big = 0;
+		for (size_t i = 0; s && i < n; i += strlen(s + i) + 1)
+			big |= !strcmp(s + i, "apple,t6050");
+		free(s);
+	}
+	if (!strncmp(name, "brcm", 4) || !strcmp(name, "hci_bcm4377"))
+		return broadcom();
+	if (strstr(name, "centauri"))
+		return !strstr(name, "_t6050") == !big;
+	return 1;
+}
+
 static void load_group(int i)
 {
 	writes = !strcmp(group[i].name, "fingerprint") && group[i].radio == 1;
@@ -377,7 +416,7 @@ static void load_group(int i)
 		if ((n = strchr(a, ' ')))
 			*n++ = 0;
 		int m = named(a);
-		if (m >= 0)
+		if (m >= 0 && ours(a))
 			mod[m].state = 0, trying = 1, load(m), trying = 0;
 	}
 	group[i].list = "";
@@ -907,6 +946,19 @@ static void layer(const char *name)
 	put("overlay", to, "overlay", MS_RDONLY, opt);
 }
 
+/* Setup puts one file there, with the name of this Mac's board in it */
+static int trackpad(void)
+{
+	char b[1024];
+	int fd = open("/lib/firmware/apple", O_RDONLY | O_DIRECTORY | O_CLOEXEC), yes = 0;
+	long n = fd < 0 ? 0 : syscall(__NR_getdents64, fd, b, sizeof b);
+	if (fd >= 0)
+		close(fd);
+	for (long i = 0; i < n; i += ((struct entry *)(b + i))->len)
+		yes |= !strncmp(((struct entry *)(b + i))->name, "tpmtfw-", 7);
+	return yes;
+}
+
 int main(void)
 {
 	char *env[] = {"PATH=/product/bin:/apex/com.android.runtime/bin:/system/bin:/system/xbin:/odm/bin:/vendor/bin", "INIT_STARTED_AT=1", NULL};
@@ -916,8 +968,7 @@ int main(void)
 	mount("devtmpfs", "/dev", "devtmpfs", MS_NOSUID, "mode=0755");
 	mount("proc", "/proc", "proc", 0, "hidepid=2,gid=3009");
 	mount("sysfs", "/sys", "sysfs", 0, NULL);
-	struct stat pad;
-	say("start", stat("/lib/firmware/apple/tpmtfw-j813.bin", &pad) && stat("/lib/firmware/apple/tpmtfw-j815.bin", &pad) ? ", no program for the trackpad" : "");
+	say("start", trackpad() ? "" : ", no program for the trackpad");
 	table();
 	trials();
 	drivers();

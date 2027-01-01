@@ -48,7 +48,7 @@ struct Mac {
   var model = "", board = "", chip = "", system = "", build = "", plugged = false, current = 0, minimum = 0
   var gap = 0  // Free space right behind macOS, such as the user made with Disk Utility
 
-  var large: Bool { board == "J815" }  // The 15-inch one
+  var kind: Kind? { Kind.all.first { $0.board == board } }
 
   static func here() throws -> Mac {
     func text(_ name: String) -> String {
@@ -113,8 +113,9 @@ struct Pack: Codable {
   let version: String
   let files: [String: File]  // The folder Parts
   let google: Google
-  func fits(_ m: Mac) -> Bool { boards.contains(m.board) && m.system.hasPrefix("27") }
-  func tried(_ m: Mac) -> Bool { builds.contains(m.build) && (tried ?? boards).contains(m.board) }
+  func known(_ m: Mac?) -> Bool { m.map { (tried ?? boards).contains($0.board) } ?? false }
+  func fits(_ m: Mac) -> Bool { boards.contains(m.board) && m.kind != nil && m.system.hasPrefix("27") }
+  func tried(_ m: Mac) -> Bool { builds.contains(m.build) && known(m) }
 
   static func read(_ folder: URL) throws -> Pack { try JSONDecoder().decode(Pack.self, from: Data(contentsOf: folder.appendingPathComponent("pack.json"))) }
   func check(_ folder: URL) throws {

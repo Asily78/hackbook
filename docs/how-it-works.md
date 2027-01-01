@@ -31,9 +31,9 @@ Monitors on USB-C stay off until you turn them on in My Mac, and need the displa
 
 At the first start our driver draws a few small test pictures before Android draws anything. If every pixel is right, the GPU draws the desktop from then on. If not, SwiftShader does it on the processor. When the driver or the kernel module changes, the test runs again. After two starts that ended with a frozen Mac, one start goes without the GPU. A normal restart never counts.
 
-## The two sizes
+## The models
 
-The 13-inch and the 15-inch MacBook Air have different device trees. Setup looks at the model and installs the right one. The 15-inch has six speakers instead of four. Setup takes their limits from the macOS on that Mac. Those limits are about heat, and a second guard of its own watches the heat too. Nobody has heard them with Hackbook yet, so they stay at least 12 dB below full, and settings for another model leave them silent.
+Every MacBook has a device tree of its own. Setup looks at the model and installs the right one. [Models](models.md) has the list. The 15-inch MacBook Air has six speakers instead of four. Setup takes their limits from the macOS on that Mac. Those limits are about heat, and a second guard of its own watches the heat too. They stay at least 12 dB below full. On a MacBook Pro the speakers are off, headphones work.
 
 ## The speakers
 

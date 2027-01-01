@@ -1,12 +1,17 @@
-name: MacBook Air 15-inch
-description: You tried Hackbook on the 15-inch model. Tell what works
-labels: ["15-inch"]
+name: Another MacBook
+description: You tried Hackbook on a 15-inch MacBook Air or a MacBook Pro. Tell what works
 body:
   - type: markdown
     attributes:
       value: |
-        The 15-inch MacBook Air with M5 has hardly been tried yet, so every answer helps, also when all of it works.
+        I only have a 13-inch MacBook Air, so every answer about another model helps, also when all of it works.
         Go through the list in the order it has. It takes about ten minutes.
+  - type: dropdown
+    attributes:
+      label: Model
+      options: ["MacBook Air 15-inch, M5", "MacBook Pro 14-inch, M5", "MacBook Pro, M5 Pro", "MacBook Pro, M5 Max"]
+    validations:
+      required: true
   - type: input
     attributes:
       label: Hackbook and macOS
@@ -31,7 +36,7 @@ body:
   - type: dropdown
     attributes:
       label: Speakers
-      description: They start quiet on purpose. Turn the volume up slowly, and stop if anything sounds wrong.
+      description: They start quiet on purpose, and stay off on a MacBook Pro. Turn the volume up slowly, and stop if anything sounds wrong.
       options: [Clean at every volume, Too quiet, They crackle or distort, No sound, Not tried]
     validations:
       required: true

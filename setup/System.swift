@@ -159,6 +159,7 @@ struct System {
   func ours(mac: Mac, preboot: URL, progress: (Double) -> Void) throws {
     let fm = FileManager.default, m = try JSONDecoder().decode(Make.self, from: Data(contentsOf: parts.appendingPathComponent("make.json")))
     let own = try Own.files(board: mac.board, build: mac.build, preboot: preboot), voice = folder.appendingPathComponent("speaker.sgv")
+    guard let kind = mac.kind else { throw Problem("Hackbook does not work on this Mac yet.") }
     try? fm.removeItem(at: voice)
     progress(0.1)
     try? Speakers.make(tool: tools.appendingPathComponent("aurora-speaker-tuning"), work: folder, out: voice)  // Without it only the speakers stay silent
@@ -167,7 +168,7 @@ struct System {
     for (path, i) in m.files.sorted(by: { $0.key < $1.key }) {
       let w = i.how.split(separator: " ").map(String.init), data: Data
       switch w[0] {
-      case "wireless": data = own.wireless
+      case "wireless": guard let d = own.wireless else { continue }; data = d
       case "trackpad": data = own.trackpad
       case "camera": guard let d = own.camera else { continue }; data = d
       case "noise": guard let d = own.noise else { continue }; data = d
@@ -175,13 +176,14 @@ struct System {
       case "speakers": guard let d = try? Data(contentsOf: voice), !d.isEmpty else { continue }; data = d
       case "copy": data = try google(w[1])
       case "wifi": data = try System.wifi(google(w[1]))
-      case "settings": data = System.settings(try google(w[1]), m.without, m.settings.map { mac.large ? $0.replacingOccurrences(of: "Googlebook 13", with: "Googlebook 15") : $0 })
+      case "settings": data = System.settings(try google(w[1]), m.without, m.settings.map { $0.replacingOccurrences(of: "Googlebook 13", with: "Googlebook \(kind.size)").replacingOccurrences(of: "T8142", with: kind.soc) })
       default: throw Problem("Setup is damaged. Download it again.")
       }
       // The names in the list are those for the 13-inch Mac
       let path = ["wireless", "trackpad", "noise"].contains(w[0]) ? path.replacingOccurrences(of: "j813", with: mac.board.lowercased()) : path
       add += System.entry("vendor/" + path, data, mode: i.mode, label: i.label)
     }
+    for (n, d) in own.radio.sorted(by: { $0.key < $1.key }) { add += System.entry("vendor/firmware/" + n, d, mode: 0o644, label: "u:object_r:vendor_firmware_file:s0") }
     try? fm.removeItem(at: voice)
     let tar = folder.appendingPathComponent("changes.tar"), out = folder.appendingPathComponent(System.changes)
     defer { try? fm.removeItem(at: tar) }
@@ -196,7 +198,7 @@ struct System {
     try (Data(contentsOf: parts.appendingPathComponent(System.first)) + System.cpio([("lib/firmware/apple/tpmtfw-\(mac.board.lowercased()).bin", own.trackpad)])).write(to: folder.appendingPathComponent(System.first))
     for n in ["Image", "mac.dtb"] {
       try? fm.removeItem(at: folder.appendingPathComponent(n))
-      try fm.copyItem(at: parts.appendingPathComponent(mac.large && n == "mac.dtb" ? "mac15.dtb" : n), to: folder.appendingPathComponent(n))
+      try fm.copyItem(at: parts.appendingPathComponent(n == "mac.dtb" ? kind.tree : n), to: folder.appendingPathComponent(n))
     }
     progress(1)
   }

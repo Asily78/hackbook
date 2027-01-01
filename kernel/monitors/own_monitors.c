@@ -52,7 +52,7 @@ static int __init own_monitors_init(void)
 	int ret = 0, found = 0;
 
 	of_changeset_init(&change);
-	for_each_compatible_node(np, NULL, "apple,t8142-dcpext") {
+	for_each_compatible_node(np, NULL, "apple,dcpext") {
 		if (!of_device_is_available(np))
 			continue;
 		found++;

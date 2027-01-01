@@ -6,7 +6,7 @@ out, to = Path(sys.argv[1]), Path(sys.argv[2])
 to.mkdir(parents=True, exist_ok=True)
 # TRY: the drivers that are tried one group after the other, see trial() in init.c.
 # NEVER: the memory with the start firmware, the secure parts and chips that nothing here needs. A driver that needs one of these stays out as well.
-TRY = {"temperature": ["macsmc_hwmon"], "wifi": ["apple_centauri"], "bluetooth": ["btcentauri"], "sensors": ["aop", "aop_als", "aop_las"],
+TRY = {"temperature": ["macsmc_hwmon"], "wifi": ["apple_centauri", "apple_centauri_t6050", "brcmfmac", "brcmfmac_wcc"], "bluetooth": ["btcentauri", "btcentauri_t6050", "hci_bcm4377"], "sensors": ["aop", "aop_als", "aop_las"],
 	"sound": ["apple_admac", "aop", "snd_soc_cs42l84", "snd_soc_t8152_aop_audio", "snd_soc_macaudio"],
 	"speakers": ["snd_soc_tas2764"],	# The amplifiers. The kernel keeps them at their floor until own-speaker asks
 	"camera": ["apple_isp"],
@@ -18,7 +18,7 @@ TRY = {"temperature": ["macsmc_hwmon"], "wifi": ["apple_centauri"], "bluetooth":
 	"display": ["appledrm"]}	# Brightness, and a dark panel when the Mac sleeps. init.c has its own rules for it
 if os.environ.get("QEMU"): TRY["wifi"], TRY["bluetooth"] = ["mac80211_hwsim"], ["hci_vhci"]; TRY["sound"], TRY["speakers"] = [], []; TRY["monitors"] = []; TRY["display"], TRY["fingerprint"], TRY["temperature"], TRY["camera"], TRY["video"], TRY["neural"] = ["blowfish_generic"], ["md4"], ["libdes"], ["vivid", "des_generic"], ["visl"], []	# Radios that are not there, to test Android's side, and a stand-in for the rules of the display driver
 WAIT = {n for g in TRY.values() for n in g} | {"snd_aloop", "dcp_fabric_core", "ane_fw_pages", "ane_h16_hwx", "ane_h16_load", "ane_h16_preload", "ane_h16_program"}
-NEVER = re.compile("ane|adpdrm|anubis|aop|apple_(admac|aes|centauri|dbgview|regview|dptx|dwi|mfi|piodma|pmp|sep|sio|soc_edac|stockholm|z2|aon)|appledrm|apple_display|mux_apple_display|atc_t6050|aurora|drm_aurora|dcp|btcentauri|snd_soc|spi_nor|spi_apple_qspi|spidev|i2c_dev|phram|nvmem_apple|pmp_|thunderbolt|vl122|phy_ti")
+NEVER = re.compile("ane|adpdrm|anubis|aop|apple_(admac|aes|centauri|dbgview|regview|dptx|dwi|mfi|piodma|pmp|sep|sio|soc_edac|stockholm|z2|aon)|appledrm|apple_display|mux_apple_display|aurora|drm_aurora|dcp|btcentauri|snd_soc|spi_nor|spi_apple_qspi|spidev|i2c_dev|phram|nvmem_apple|pmp_|thunderbolt|vl122|phy_ti")
 mods = {}
 names = lambda n: n.replace("-", "_")
 for line in (out / "modules.order").read_text().split():

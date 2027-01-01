@@ -60,7 +60,7 @@ android.widget.ImageView extends android.view.View| ImageView(android.content.Co
 android.widget.Toast| public static final int LENGTH_SHORT = 0; static Toast makeText(android.content.Context c, CharSequence s, int i); void show();
 android.net.LocalSocketAddress| LocalSocketAddress(String s) { }
 android.net.LocalSocket implements java.io.Closeable| LocalSocket() { } void connect(LocalSocketAddress a) throws java.io.IOException; java.io.InputStream getInputStream() throws java.io.IOException; java.io.OutputStream getOutputStream() throws java.io.IOException; void close() throws java.io.IOException;
-android.os.Build| public static final String MODEL = none(); private static String none() { return null; } static class VERSION { public static final String RELEASE = none(); }
+android.os.Build| public static final String MODEL = none(), SOC_MODEL = none(); private static String none() { return null; } static class VERSION { public static final String RELEASE = none(); }
 android.os.Bundle final| int getInt(String s); void putInt(String s, int i);
 android.os.Environment| static java.io.File getDataDirectory();
 android.os.Looper final| private Looper() { } static Looper getMainLooper();

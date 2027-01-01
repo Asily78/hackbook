@@ -58,6 +58,36 @@ import Foundation
     try s.ours(mac: mac, preboot: preboot) { _ in }
     check(try old == ["changes.img", "first.img"].map { try sha256(s.folder.appendingPathComponent($0)) }, "the same again")
     try fm.moveItem(at: keep, to: s.folder.appendingPathComponent("vendor.img"))
+
+    // The other models, with the files of this Mac
+    for k in Kind.all where pack.boards.contains(k.board) { check(fm.fileExists(atPath: parts.appendingPathComponent(k.tree).path), k.name) }
+    check(Set(pack.boards).isSubset(of: Kind.all.map(\.board)) && Set(Kind.all.map(\.board)).count == Kind.all.count, "the boards")
+    for k in Kind.all { var m = mac; m.board = k.board; check(pack.fits(m) == pack.boards.contains(k.board), k.name) }
+    let radio = try Broadcom(chip: 4388, island: "linosa").files()
+    for e in [".bin", ".clm_blob", ".txcap_blob", ".sig", "-WLMT-a-4.9.txt", "-WLMT-u-4.9.txt"] { check(radio["brcm/brcmfmac4388c2-pcie.apple,linosa" + e] != nil, e) }
+    for e in ["a.bin", "a.ptb", "u.bin", "u.ptb"] { check(radio["brcm/brcmbt4388c2-apple,linosa-" + e] != nil, e) }
+    for k in Kind.all {
+      guard let b = k.radio else { continue }
+      let all = try b.files(), base = "brcm/brcmfmac\(b.chip)c2-pcie.apple,\(b.island)"
+      check([".bin", ".clm_blob", ".txcap_blob"].allSatisfy { all[base + $0] != nil } && (all[base + ".sig"] != nil) == (b.chip >= 4388) && all.keys.contains { $0.hasPrefix("\(base)-") && $0.hasSuffix(".txt") }, k.name)
+      check(all.keys.contains { $0.hasPrefix("brcm/brcmbt\(b.chip)c2-apple,\(b.island)-") && $0.hasSuffix(".bin") } && all.keys.contains { $0.hasSuffix(".ptb") }, k.name + " Bluetooth")
+    }
+    check(why { _ = try Broadcom(chip: 4388, island: "nowhere").files() } != "", "no such radio")
+    check(try String(decoding: Broadcom.settings(Data("a =1\n\nb=2=3\r\nx\n".utf8)), as: UTF8.self) == "a=1\nb=2=3\n", "settings")
+    var pro = mac
+    pro.board = "J704"
+    check(pack.fits(pro) && !pack.tried(pro) && !pack.known(pro) && pack.known(mac), "a Mac that nobody has tried")
+    let second = System(folder: work.appendingPathComponent("pro"), parts: parts, tools: URL(fileURLWithPath: a[2]), pack: pack)
+    try? fm.removeItem(at: second.folder)
+    try fm.createDirectory(at: second.folder, withIntermediateDirectories: true)
+    try fm.createSymbolicLink(at: second.folder.appendingPathComponent("vendor.img"), withDestinationURL: s.folder.appendingPathComponent("vendor.img"))
+    try second.ours(mac: pro, preboot: preboot) { _ in }
+    check(try sha256(second.folder.appendingPathComponent("mac.dtb")) == sha256(parts.appendingPathComponent("j704.dtb")), "its device tree")
+    func inside(_ p: String) -> Data { (try? run(URL(fileURLWithPath: a[2]).appendingPathComponent("dump.erofs").path, ["--cat", "--path=/vendor/" + p, second.folder.appendingPathComponent(System.changes).path])) ?? Data() }
+    for (n, d) in radio { check(inside("firmware/" + n) == d, n) }
+    let words = String(decoding: inside("build.prop"), as: UTF8.self)
+    check(words.contains("ro.product.model=Apple Googlebook 14\n") && words.contains("ro.soc.model=T8142"), "its name")
+    check(!inside("firmware/apple/tpmtfw-j704.bin").isEmpty && inside("firmware/apple/centauri/j704-ftab.bin").isEmpty, "its files")
     print("PASS \(checks) checks")
   }
 }

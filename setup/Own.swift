@@ -4,8 +4,9 @@ import CryptoKit
 import Foundation
 
 struct Own {
-  let wireless, trackpad: Data
+  let wireless: Data?, trackpad: Data  // wireless is for the N1, radio for a Broadcom one: name and content
   let camera, noise: Data?
+  var radio = [String: Data]()
 
   static func files(board: String, build: String, preboot: URL) throws -> Own {
     let from = preboot.appendingPathComponent("restore"), wrong = Problem("The firmware files of macOS are not complete. Install the newest update of macOS and try again.")
@@ -14,13 +15,17 @@ struct Own {
     else { throw wrong }
     func path(_ p: [String: Any]?) -> String? { (p?["Info"] as? [String: Any])?["Path"] as? String }
     let radio = parts.filter { $0.key.hasPrefix("Wireless1,") }, names = Set(radio.values.compactMap(path))
-    guard names.count == 1, let touch = path(parts["Multitouch"]), let sum = parts["Multitouch"]?["Digest"] as? Data else { throw wrong }
-    let table = try Data(contentsOf: from.appendingPathComponent(names.first!)), ticket = try Data(contentsOf: from.appendingPathComponent("centauri/centauri.\(board.lowercased())ap.im4m"))
+    let broadcom = Kind.all.first { $0.board == board.uppercased() }?.radio
+    guard names.count == 1 || broadcom != nil, let touch = path(parts["Multitouch"]), let sum = parts["Multitouch"]?["Digest"] as? Data else { throw wrong }
     let file = from.appendingPathComponent(touch)
     guard try Source.sum(file, kind: (parts["Multitouch"]?["Info"] as? [String: Any])?["Img4PayloadType"] as? String) == sum else { throw wrong }
-    return Own(wireless: try wireless(table, ticket, sums: radio.values.compactMap { $0["Digest"] as? Data }), trackpad: try trackpad(Data(contentsOf: file)),
+    var n1: Data?
+    if broadcom == nil {
+      n1 = try wireless(Data(contentsOf: from.appendingPathComponent(names.first!)), Data(contentsOf: from.appendingPathComponent("centauri/centauri.\(board.lowercased())ap.im4m")), sums: radio.values.compactMap { $0["Digest"] as? Data })
+    }
+    return Own(wireless: n1, trackpad: try trackpad(Data(contentsOf: file)),
       camera: (try? Data(contentsOf: URL(fileURLWithPath: "/usr/libexec/appleh16camerad"), options: .alwaysMapped)).flatMap(camera),
-      noise: noise(board))
+      noise: noise(board), radio: try broadcom?.files() ?? [:])
   }
 
   // What the image processor needs for good colours and light. macOS carries it inside a program, on a page of its own. Without it the camera works, only plainer

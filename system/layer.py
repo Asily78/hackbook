@@ -163,6 +163,7 @@ assert all((S / n).exists() for n in quiet)
 need = {"."}
 for p in [*files, *gone, *later]:
     while "/" in p: p = p.rsplit("/", 1)[0]; need.add(p)
+need.add("firmware/brcm")	# Setup fills it on a Mac with a radio from Broadcom
 to = R / "parts"; to.mkdir(exist_ok=True); tar = to / "own.tar"
 with tarfile.open(tar, "w", format=tarfile.PAX_FORMAT) as t:
     def put(name, kind, mode, uid, gid, label, data=b""):

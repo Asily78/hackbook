@@ -59,4 +59,12 @@ int main(int c, char **v) {
 ''')
 f = src / "libfdt"
 subprocess.run(["clang", "-w", "-O1", "-fsanitize=address,undefined", "-include", "stdlib.h", "-I", src, "-I", f, t / "scan.c", src / "boot_spec.c", *sorted(f.glob("*.c")), "-o", t / "scan"], check=True)
+out = work / "out"  # The device trees of every model have the parts that the loader and our programs look for
+for b in ("j813", "j815", "j704", "j714s", "j714c", "j716s", "j716c"):
+    d = subprocess.run([out / "scripts/dtc/dtc", "-q", "-I", "dtb", "-O", "dts", work / f"parts/{b}.dtb"], capture_output=True, text=True, check=True).stdout
+    assert f'"apple,{b}"' in d and f"apple/tpmtfw-{b}.bin" in d and '"apple,dcpext"' in d, b
+    acio = re.findall(r"acio@[0-9a-f]+ \{(.*?)\n\t\t\t?\w[^\n]*\{", d, re.S)
+    assert acio and all('status = "disabled"' in a for a in acio), (b, "USB4")
+    assert ("linosa" in d) == (b == "j704") and ("centauri/" in d or "centauri" in d) == (b != "j704"), (b, "radio")
+print("== device trees: good")
 sys.exit(subprocess.run([t / "scan", t / "lines.bin", system]).returncode)

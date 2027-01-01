@@ -285,7 +285,7 @@ public final class Main extends Activity {
 		top.setPadding(look.px(28), look.px(28), look.px(28), look.px(28));
 		top.setBackground(look.shape(look.tint, 28));
 		LinearLayout words = look.column();
-		words.addView(look.words("Apple M5", 24, look.onTint));
+		words.addView(look.words("Apple M5" + (Build.SOC_MODEL.endsWith("S") ? " Pro" : Build.SOC_MODEL.endsWith("C") ? " Max" : ""), 24, look.onTint));
 		ActivityManager.MemoryInfo m = new ActivityManager.MemoryInfo();
 		getSystemService(ActivityManager.class).getMemoryInfo(m);
 		int gb = (int) Math.ceil(m.totalMem / 1073741824. / 8) * 8;
