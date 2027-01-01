@@ -1,0 +1,11 @@
+name = "report"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+preview_urls = false
+send_metrics = false
+[observability]
+enabled = false
+[[kv_namespaces]]
+binding = "REPORTS"
+id = ""  # The id of your own space
