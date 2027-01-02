@@ -1,1 +1,1 @@
-b21be642c25c24e5 27.1.2 and 27.1.3. The kernel of 27.2 is only different for the MacBook Pro
+b21be642c25c24e5 27.1.2 and 27.1.3. The kernel of 27.2 only adds drivers for other Macs and a guard in the keyboard light
