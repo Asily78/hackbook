@@ -2,12 +2,14 @@
 
 GooglebookOS on Macs with Apple silicon, started directly from the disk. macOS stays next to it.
 
-![The page of Hackbook Setup where you choose the size](docs/pictures/setup.png)
+![Photo of a MacBook Air that runs GooglebookOS, with My Mac open](docs/pictures/real-my-mac.webp)
 
 I have it running on one Mac, a 13-inch MacBook Air with macOS 27.3 beta (26C5035r). More pictures are on the [website](https://asily78.github.io/hackbook/).
 
 > [!WARNING]
 > Setup changes the partitions of your disk. It is an early version. Have a backup, and a second Mac that could restore yours.
+
+**Testers wanted:** do you have another Mac with Apple silicon? Try it and [tell how it went](https://github.com/Asily78/hackbook/issues/new?template=macbook.yml), also when it did not start. Setup can send a report too, only when you tick it.
 
 ## State
 

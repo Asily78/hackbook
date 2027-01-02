@@ -154,3 +154,6 @@ footer { position: relative; background: #141414; padding: 64px 0 48px; font-siz
   html { scroll-behavior: auto } .hero { height: 100vh } .js .reveal { opacity: 1; filter: none; transform: none; transition: none }
   .track { animation: none; width: auto } .track ul { flex: 1; flex-wrap: wrap; justify-content: center; gap: 12px } .track li { margin: 0 } .track [aria-hidden] { display: none } .sequence li.on::after { animation: none; transform: none } .pause { display: none } .wave { height: 100vh } * { transition: none !important }
 }
+
+.macs { padding-top: 64px } .ask { padding-bottom: 0 } .ask > p { max-width: 720px; margin-inline: auto } .go { display: flex; justify-content: center; align-items: center; gap: 24px; flex-wrap: wrap } .go .more { font-size: 16px }
+.ask .go { margin-top: 32px }
