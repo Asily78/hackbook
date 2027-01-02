@@ -150,7 +150,7 @@ add("bin/own-mac", (O / "mac").read_bytes(), "vendor_shell_exec", 0o755); add("a
 add("etc/own/version", (HERE.parent / "VERSION").read_bytes()); add("bin/own-lines", (O / "lines").read_bytes(), "vendor_shell_exec", 0o755)
 add("bin/own-log.sh", (HERE / "own-log.sh").read_bytes(), "vendor_shell_exec", 0o755)
 if os.environ.get("QEMU"): add("etc/own/test.sh", (HERE.parent / "tests/test.sh").read_bytes()); add("bin/own-padplay", (O / "padplay").read_bytes(), "vendor_shell_exec", 0o755); add("bin/own-play", (O / "play/play").read_bytes(), "vendor_shell_exec", 0o755); [add(f"etc/own/play/{p.name}", p.read_bytes()) for p in (O / "play").glob("*.bin")]
-add("usr/idc/Apple_MTP_multi-touch.idc", (HERE / "trackpad.idc").read_bytes())
+for n in ("Apple_MTP_multi-touch", "Apple_SPI_Trackpad"): add(f"usr/idc/{n}.idc", (HERE / "trackpad.idc").read_bytes())	# The second is the one of the M1, M1 Pro and M1 Max
 add("bin/own-setup.sh", (HERE / "own-setup.sh").read_bytes(), "vendor_shell_exec", 0o755)
 ours = ("ro.hardware.vulkan",)	# set at each start
 props = dict(l.split("=", 1) for l in (HERE / "own.prop").read_text().splitlines() if "=" in l and l[0] != "#")

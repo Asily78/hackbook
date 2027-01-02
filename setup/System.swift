@@ -169,14 +169,14 @@ struct System {
       let w = i.how.split(separator: " ").map(String.init), data: Data
       switch w[0] {
       case "wireless": guard let d = own.wireless else { continue }; data = d
-      case "trackpad": data = own.trackpad
+      case "trackpad": guard let d = own.trackpad else { continue }; data = d
       case "camera": guard let d = own.camera else { continue }; data = d
       case "noise": guard let d = own.noise else { continue }; data = d
       case "neural": guard let d = try? Data(contentsOf: folder.deletingLastPathComponent().appendingPathComponent("neural.bin")) else { continue }; data = d  // Networks for the test, see tests/neural
       case "speakers": guard let d = try? Data(contentsOf: voice), !d.isEmpty else { continue }; data = d
       case "copy": data = try google(w[1])
       case "wifi": data = try System.wifi(google(w[1]))
-      case "settings": data = System.settings(try google(w[1]), m.without, m.settings.map { $0.replacingOccurrences(of: "Googlebook 13", with: "Googlebook \(kind.size)").replacingOccurrences(of: "T8142", with: kind.soc) })
+      case "settings": data = System.settings(try google(w[1]), m.without, m.settings.map { $0.replacingOccurrences(of: "Googlebook 13", with: kind.size > 0 ? "Googlebook \(kind.size)" : "Googlebook").replacingOccurrences(of: "T8142", with: kind.soc) })
       default: throw Problem("Setup is damaged. Download it again.")
       }
       // The names in the list are those for the 13-inch Mac
@@ -195,7 +195,7 @@ struct System {
     try run(tools.appendingPathComponent("mkfs.erofs").path, ["--quiet", "--tar=f", "-b4096", "-T1230768000", "-Uclear", "-zlz4", out.path, tar.path])
     try run(tools.appendingPathComponent("fsck.erofs").path, [out.path])
     progress(0.9)
-    try (Data(contentsOf: parts.appendingPathComponent(System.first)) + System.cpio([("lib/firmware/apple/tpmtfw-\(mac.board.lowercased()).bin", own.trackpad)])).write(to: folder.appendingPathComponent(System.first))
+    try (Data(contentsOf: parts.appendingPathComponent(System.first)) + System.cpio(own.trackpad.map { [("lib/firmware/apple/tpmtfw-\(mac.board.lowercased()).bin", $0)] } ?? [])).write(to: folder.appendingPathComponent(System.first))
     for n in ["Image", "mac.dtb"] {
       try? fm.removeItem(at: folder.appendingPathComponent(n))
       try fm.copyItem(at: parts.appendingPathComponent(n == "mac.dtb" ? kind.tree : n), to: folder.appendingPathComponent(n))

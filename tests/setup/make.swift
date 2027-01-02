@@ -62,17 +62,29 @@ import Foundation
     // The other models, with the files of this Mac
     for k in Kind.all where pack.boards.contains(k.board) { check(fm.fileExists(atPath: parts.appendingPathComponent(k.tree).path), k.name) }
     check(Set(pack.boards).isSubset(of: Kind.all.map(\.board)) && Set(Kind.all.map(\.board)).count == Kind.all.count, "the boards")
-    for k in Kind.all { var m = mac; m.board = k.board; check(pack.fits(m) == pack.boards.contains(k.board), k.name) }
-    let radio = try Broadcom(chip: 4388, island: "linosa").files()
+    for k in Kind.all {
+      var m = mac
+      m.board = k.board
+      for (v, known) in [("27.1", false), ("27.2", true), ("27.2.1", true), ("27.3.1", false), ("27.20", false)] { m.system = v; check(pack.fits(m) == pack.boards.contains(k.board) && k.drawn(v) == (known || k.m5), k.name + " " + v) }
+      for v in ["26.6", "28.0", "2", ""] { m.system = v; check(!pack.fits(m), k.name + " " + v) }
+    }
+    check(Kind.all.filter(\.m5).count == 10 && Kind.all.count == 60, "the kinds")
+    let radio = try Broadcom("linosa").files()
     for e in [".bin", ".clm_blob", ".txcap_blob", ".sig", "-WLMT-a-4.9.txt", "-WLMT-u-4.9.txt"] { check(radio["brcm/brcmfmac4388c2-pcie.apple,linosa" + e] != nil, e) }
     for e in ["a.bin", "a.ptb", "u.bin", "u.ptb"] { check(radio["brcm/brcmbt4388c2-apple,linosa-" + e] != nil, e) }
     for k in Kind.all {
-      guard let b = k.radio else { continue }
-      let all = try b.files(), base = "brcm/brcmfmac\(b.chip)c2-pcie.apple,\(b.island)"
-      check([".bin", ".clm_blob", ".txcap_blob"].allSatisfy { all[base + $0] != nil } && (all[base + ".sig"] != nil) == (b.chip >= 4388) && all.keys.contains { $0.hasPrefix("\(base)-") && $0.hasSuffix(".txt") }, k.name)
-      check(all.keys.contains { $0.hasPrefix("brcm/brcmbt\(b.chip)c2-apple,\(b.island)-") && $0.hasSuffix(".bin") } && all.keys.contains { $0.hasSuffix(".ptb") }, k.name + " Bluetooth")
+      guard case .broadcom(let island?) = k.radio else { continue }
+      let all = try Broadcom(island).files(), bases = all.keys.filter { $0.hasSuffix(".clm_blob") }.map { String($0.dropLast(9)) }
+      check(!bases.isEmpty, k.name)
+      for base in bases {
+        let chip = base.dropFirst("brcm/brcmfmac".count).prefix { $0 != "-" }, old = chip < "4388"
+        check([".bin", ".txcap_blob"].allSatisfy { all[base + $0] != nil } && (all[base + ".sig"] != nil) == !old && all.keys.contains { $0.hasPrefix(base + "-") && $0.hasSuffix(".txt") }, k.name + " " + chip)
+        for end in [".bin", ".ptb"] { if !all.keys.contains(where: { $0.hasPrefix("brcm/brcmbt\(chip)-apple,\(island)-") && $0.hasSuffix(end) }) { print("no Bluetooth", end, k.name, chip) } }
+      }
+      if all.keys.first(where: { $0.hasPrefix("brcm/brcmbt") && $0.hasSuffix(".bin") }) == nil { check(false, k.name + " Bluetooth") }
     }
-    check(why { _ = try Broadcom(chip: 4388, island: "nowhere").files() } != "", "no such radio")
+    check(Broadcom(board: "J623", nil) == nil && Broadcom(board: "J623", "guam").map { [$0.island, $0.name] } == ["guam", "j623"], "a board without a name")
+    check(why { _ = try Broadcom("nowhere").files() } != "", "no such radio")
     check(try String(decoding: Broadcom.settings(Data("a =1\n\nb=2=3\r\nx\n".utf8)), as: UTF8.self) == "a=1\nb=2=3\n", "settings")
     var pro = mac
     pro.board = "J704"

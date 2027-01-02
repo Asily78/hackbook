@@ -4,7 +4,7 @@ import CryptoKit
 import Foundation
 
 struct Own {
-  let wireless: Data?, trackpad: Data  // wireless is for the N1, radio for a Broadcom one: name and content
+  let wireless, trackpad: Data?  // wireless is for the N1, radio for a Broadcom one: name and content
   let camera, noise: Data?
   var radio = [String: Data]()
 
@@ -15,16 +15,24 @@ struct Own {
     else { throw wrong }
     func path(_ p: [String: Any]?) -> String? { (p?["Info"] as? [String: Any])?["Path"] as? String }
     let radio = parts.filter { $0.key.hasPrefix("Wireless1,") }, names = Set(radio.values.compactMap(path))
-    let broadcom = Kind.all.first { $0.board == board.uppercased() }?.radio
-    guard names.count == 1 || broadcom != nil, let touch = path(parts["Multitouch"]), let sum = parts["Multitouch"]?["Digest"] as? Data else { throw wrong }
-    let file = from.appendingPathComponent(touch)
-    guard try Source.sum(file, kind: (parts["Multitouch"]?["Info"] as? [String: Any])?["Img4PayloadType"] as? String) == sum else { throw wrong }
-    var n1: Data?
-    if broadcom == nil {
+    guard let kind = Kind.all.first(where: { $0.board == board.uppercased() }) else { throw wrong }
+    var finger: Data?
+    if kind.trackpad {
+      guard let touch = path(parts["Multitouch"]), let sum = parts["Multitouch"]?["Digest"] as? Data else { throw wrong }
+      let file = from.appendingPathComponent(touch)
+      guard try Source.sum(file, kind: (parts["Multitouch"]?["Info"] as? [String: Any])?["Img4PayloadType"] as? String) == sum else { throw wrong }
+      finger = try trackpad(Data(contentsOf: file))
+    }
+    var n1: Data?, broadcom: Broadcom?
+    switch kind.radio {
+    case .broadcom(let island): broadcom = island.map { Broadcom($0) } ?? Broadcom(board: kind.board)
+    case .other: break
+    case .n1:
+      guard names.count == 1 else { throw wrong }
       n1 = try wireless(Data(contentsOf: from.appendingPathComponent(names.first!)), Data(contentsOf: from.appendingPathComponent("centauri/centauri.\(board.lowercased())ap.im4m")), sums: radio.values.compactMap { $0["Digest"] as? Data })
     }
-    return Own(wireless: n1, trackpad: try trackpad(Data(contentsOf: file)),
-      camera: (try? Data(contentsOf: URL(fileURLWithPath: "/usr/libexec/appleh16camerad"), options: .alwaysMapped)).flatMap(camera),
+    return Own(wireless: n1, trackpad: finger,
+      camera: !kind.m5 ? nil : (try? Data(contentsOf: URL(fileURLWithPath: "/usr/libexec/appleh16camerad"), options: .alwaysMapped)).flatMap(camera),
       noise: noise(board), radio: try broadcom?.files() ?? [:])
   }
 

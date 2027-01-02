@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Puts what Setup installs into one folder and writes down the checksums. python3 pack.py OUT
 The parts come from system/build.sh and loader/build.sh. Nothing in them is from Google's image or from Apple."""
-import hashlib, json, os, shutil, subprocess, sys, tarfile, tempfile, zlib
+import hashlib, json, os, re, shutil, subprocess, sys, tarfile, tempfile, zlib
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -9,7 +9,7 @@ PARTS, OUT = HERE.parent / "work/parts", Path(sys.argv[1])
 VERSION = (HERE.parent / "VERSION").read_text().strip()
 GOOGLE = json.loads((HERE / "google.json").read_text())  # The recovery image, and where the parts of Android are in it
 TRIED = ["J813", "J815"]
-BOARDS = [*TRIED, "J704", "J714S", "J714C", "J716S", "J716C"]  # See Kinds.swift. The ones after the tried ones need the user's consent
+BOARDS = re.findall(r'Kind\("(\w+)"', (HERE / "Kinds.swift").read_text())  # All but the tried ones need the user's consent
 NAMES = ("Image", "cmdline", "first.img", "make.json", "own.tar", "stage2.bin", "start.z", *(b.lower() + ".dtb" for b in BOARDS))
 
 OUT.mkdir(parents=True)

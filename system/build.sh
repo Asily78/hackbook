@@ -21,4 +21,6 @@ rm -rf $work/rd/mods; python3 order.py $work/out $work/rd/mods
 print -l cfg80211 own_keylight snd_aloop uvcvideo own_camera vhci_hcd ${QEMU:+padtest} > $work/rd/mods/always
 python3 first.py; python3 layer.py
 cp $work/out/arch/arm64/boot/Image cmdline $work/parts/
-for b in t8142-{j813,j815,j704} t6050-{j714,j716}{s,c}; do cp $work/out/arch/arm64/boot/dts/apple/$b.dtb $work/parts/${b#*-}.dtb; done	# See setup/Kinds.swift
+for b in $(sed -n 's/^ *Kind("\([0-9A-Z]*\)".*/\1/p' ../setup/Kinds.swift); do
+	f=($work/out/arch/arm64/boot/dts/apple/t*-${b:l}-fw27.dtb(N) $work/out/arch/arm64/boot/dts/apple/t*-${b:l}.dtb(N)); cp $f[1] $work/parts/${b:l}.dtb	# M2 has one of its own for what macOS 27 installs
+done

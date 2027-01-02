@@ -90,6 +90,29 @@ diff --git a/src/fb.c b/src/fb.c
              custom_logo.ptr = custom_128;
              logo = &custom_logo;
          } else {
+diff --git a/src/firmware.c b/src/firmware.c
+--- a/src/firmware.c
++++ b/src/firmware.c
+@@ -224,6 +224,8 @@
+     // follow the beta rows above (N.M beta = {N, M-1, 98, k}, as 26.3 beta = {26, 2, 98, 1}); the
+     // beta index k = 1 is assumed, the iBoot string does not say which beta it is.
+     [V27_3B]     = {V27_3B,     "27.3 beta",   {27, 2, 98, 1}, 4, "mBoot-20457.60.65.0.1"},
++    // macOS 27.3.1 (26C91), read from the iBoot of the J713 and the J413 in Apple's restore image
++    [V27_3]      = {V27_3,      "27.3",        {27, 3, 0},     3, "mBoot-20457.61.4"},
+     // clang-format on
+ };
+ 
+diff --git a/src/firmware.h b/src/firmware.h
+--- a/src/firmware.h
++++ b/src/firmware.h
+@@ -194,6 +194,7 @@
+     V27_0,
+     V27_2,
+     V27_3B,
++    V27_3,
+     NUM_FW_VERSIONS,
+ };
+ 
 diff --git a/src/isp.c b/src/isp.c
 --- a/src/isp.c
 +++ b/src/isp.c
@@ -104,7 +127,7 @@ diff --git a/src/isp.c b/src/isp.c
          if (os_firmware.version != V26_6 && os_firmware.version != V26_6_2 &&
 -            os_firmware.version != V27_0 && os_firmware.version != V27_2) {
 +            os_firmware.version != V27_0 && os_firmware.version != V27_2 &&
-+            os_firmware.version != V27_3B) {
++            os_firmware.version != V27_3B && os_firmware.version != V27_3) {
              reason = "unsupported T8142 firmware";
              goto out;
          }

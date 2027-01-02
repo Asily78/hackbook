@@ -220,7 +220,7 @@ static void drivers(int to)
 		closedir(d);
 	tell(to, "driver.wifi", !access("/sys/class/net/wlan0", F_OK));
 	tell(to, "driver.bluetooth", !access("/sys/class/bluetooth/hci0", F_OK));
-	tell(to, "driver.sound", !!strstr(cards, "[AppleJ81"));	/* The name is filled up with spaces */
+	tell(to, "driver.sound", !!strstr(cards, "[AppleJ"));	/* The name is filled up with spaces */
 	tell(to, "driver.speakers", !access("/sys/module/snd_soc_tas2764", F_OK) && !access("/vendor/etc/own/speaker.sgv", F_OK));
 	tell(to, "driver.light", motion);
 	tell(to, "driver.keys", !access("/sys/module/own_keylight", F_OK));

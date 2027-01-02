@@ -114,7 +114,7 @@ struct Pack: Codable {
   let files: [String: File]  // The folder Parts
   let google: Google
   func known(_ m: Mac?) -> Bool { m.map { (tried ?? boards).contains($0.board) } ?? false }
-  func fits(_ m: Mac) -> Bool { boards.contains(m.board) && m.kind != nil && m.system.hasPrefix("27") }
+  func fits(_ m: Mac) -> Bool { boards.contains(m.board) && m.kind != nil && (m.system + ".").hasPrefix("27.") }
   func tried(_ m: Mac) -> Bool { builds.contains(m.build) && known(m) }
 
   static func read(_ folder: URL) throws -> Pack { try JSONDecoder().decode(Pack.self, from: Data(contentsOf: folder.appendingPathComponent("pack.json"))) }

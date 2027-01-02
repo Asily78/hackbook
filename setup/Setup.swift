@@ -77,7 +77,7 @@ enum Here {
     let space = mac.map(Space.init), free = Here.free(), room = free >= System.room && space?.fits == true, plugged = Here.plugged
     let missing = max(space?.missing ?? 0, (System.room - free + GB - 1) / GB)
     return (mac, pack, [
-      Check(icon: "laptopcomputer", name: "This Mac", text: right ? mac!.kind?.name ?? mac!.model : mac.map { pack?.boards.contains($0.board) == true } == true ? "macOS 27 is needed" : "Only the MacBook Air and the MacBook Pro with M5 are supported", ok: right),
+      Check(icon: "laptopcomputer", name: "This Mac", text: right ? mac!.kind?.name ?? mac!.model : mac.map { pack?.boards.contains($0.board) == true } == true ? "macOS 27 is needed" : "Hackbook has no support for this Mac yet", ok: right),
       Check(icon: "internaldrive", name: "Space", text: room ? "\(space!.most) GB can go to GooglebookOS" : "Free \(missing) GB more on this Mac. macOS keeps a part of the free space for itself", ok: room),
       Check(icon: "powerplug", name: "Power", text: plugged ? "Plugged in" : "Plug in your Mac", ok: plugged),
       Check(icon: "wifi", name: "Internet", text: "Setup downloads 7.7 GB from Google"),
@@ -242,7 +242,7 @@ struct Main: View {
     case .welcome: "GooglebookOS gets its own part of the disk and starts directly on your Mac. macOS and your files stay as they are."
     case .size: "This is for your apps and files in GooglebookOS. The system takes 12 GB more. The size cannot be changed later."
     case .ready: "Setup downloads GooglebookOS from Google, adds the drivers for this Mac and prepares the disk."
-    case .work: (m.canStop ? "You can keep using your Mac. " : "") + "Leave it plugged in and the lid open."
+    case .work: (m.canStop ? "You can keep using your Mac. " : "") + (m.mac?.kind?.size == 0 ? "Leave it plugged in." : "Leave it plugged in and the lid open.")
     case .done: ""
     case .home: m.newer ? "A newer version is in this app." : "Hold the power button when you turn on your Mac to choose a system."
     case .ask: m.action.text
@@ -274,7 +274,7 @@ struct Main: View {
       Button { m.agreed.toggle() } label: {
         HStack(alignment: .top, spacing: 14) {
           Image(systemName: m.agreed ? "checkmark.square.fill" : "square").font(.system(size: 20)).foregroundColor(m.agreed ? .primary1 : .variant)
-          Text(m.tried ? Main.terms : Main.terms + (m.pack?.known(m.mac) == false ? " Nobody has started Hackbook on this model yet. It may show a black screen, and some parts may not work. Its speakers stay off." : " Nobody has tried your version of macOS yet.")).font(.text(14)).foregroundColor(.on).lineSpacing(3).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+          Text(m.tried ? Main.terms : Main.terms + (m.pack?.known(m.mac) == false ? " Nobody has started Hackbook on this model yet. It may show a black screen, and some parts may not work. Its speakers stay off." + (m.mac.map { $0.kind?.drawn($0.system) ?? true } == false ? " With your version of macOS everything is drawn without the GPU, which is slower." : "") : " Nobody has tried your version of macOS yet.")).font(.text(14)).foregroundColor(.on).lineSpacing(3).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
         }.padding(18).frame(maxWidth: .infinity, alignment: .leading).background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(.white)).contentShape(Rectangle())
       }.buttonStyle(.plain).disabled(m.busy).accessibilityAddTraits(m.agreed ? .isSelected : [])
       secret

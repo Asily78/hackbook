@@ -139,7 +139,8 @@ static void load(int i)
 	}
 	snprintf(path, sizeof path, "/mods/%s.ko", mod[i].name);
 	int fd = open(path, O_RDONLY | O_CLOEXEC);
-	const char *how = !strcmp(mod[i].name, "test_power") ? "ac_online=on usb_online=off battery_status=full battery_capacity=100" :
+	const char *how = !strcmp(mod[i].name, "drm_aurora") ? "g13_g14_support=1" :	/* M1 and M2. It has no meaning for the others */
+		!strcmp(mod[i].name, "test_power") ? "ac_online=on usb_online=off battery_status=full battery_capacity=100" :
 		!strcmp(mod[i].name, "snd_aloop") ? LOOP :
 		!strcmp(mod[i].name, "apple_sep") ? writes ? "keystore_only=1 sensor_check=1 shared_writes=1" : "keystore_only=1 sensor_check=1" : "";	/* Connects the sensor, reads no finger yet */
 	long r = fd < 0 ? -1 : syscall(__NR_finit_module, fd, how, 0);
@@ -390,14 +391,19 @@ static int broadcom(void)
 	return known;
 }
 
-/* M5 Pro and M5 Max have the same radio as the M5 behind another bridge, and drivers of their own for it. Both pairs ask for the same numbers */
+/* M5 Pro and M5 Max have the same radio as the M5 behind another bridge, and drivers of their own for it. Both pairs ask for the same numbers.
+ * M1, M2 and M3 send their sound another way than what came after them */
 static int ours(const char *name)
 {
-	static int big = -1;
+	static const char *const early[] = {"apple,t8103", "apple,t8112", "apple,t8122", "apple,t600", "apple,t602", "apple,t603"};
+	static int big = -1, old;
 	if (big < 0) {
 		size_t n = 0;
 		char *s = slurp("/proc/device-tree/compatible", &n);
 		big = 0;
+		for (size_t i = 0; s && i < n; i += strlen(s + i) + 1)
+			for (size_t k = 0; k < sizeof early / sizeof *early; k++)
+				old |= !strncmp(s + i, early[k], strlen(early[k]));
 		for (size_t i = 0; s && i < n; i += strlen(s + i) + 1)
 			big |= !strcmp(s + i, "apple,t6050");
 		free(s);
@@ -406,6 +412,8 @@ static int ours(const char *name)
 		return broadcom();
 	if (strstr(name, "centauri"))
 		return !strstr(name, "_t6050") == !big;
+	if (!strcmp(name, "snd_soc_apple_mca") || !strncmp(name, "snd_soc_cs42l", 13) && strcmp(name, "snd_soc_cs42l84") || !strcmp(name, "snd_soc_tas2770"))
+		return old;
 	return 1;
 }
 

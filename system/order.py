@@ -7,8 +7,8 @@ to.mkdir(parents=True, exist_ok=True)
 # TRY: the drivers that are tried one group after the other, see trial() in init.c.
 # NEVER: the memory with the start firmware, the secure parts and chips that nothing here needs. A driver that needs one of these stays out as well.
 TRY = {"temperature": ["macsmc_hwmon"], "wifi": ["apple_centauri", "apple_centauri_t6050", "brcmfmac", "brcmfmac_wcc"], "bluetooth": ["btcentauri", "btcentauri_t6050", "hci_bcm4377"], "sensors": ["aop", "aop_als", "aop_las"],
-	"sound": ["apple_admac", "aop", "snd_soc_cs42l84", "snd_soc_t8152_aop_audio", "snd_soc_macaudio"],
-	"speakers": ["snd_soc_tas2764"],	# The amplifiers. The kernel keeps them at their floor until own-speaker asks
+	"sound": ["apple_admac", "aop", "snd_soc_apple_mca", "snd_soc_cs42l42", "snd_soc_cs42l83_i2c", "snd_soc_cs42l84", "snd_soc_t8152_aop_audio", "snd_soc_macaudio"],
+	"speakers": ["snd_soc_tas2770", "snd_soc_tas2764"],	# The amplifiers. The kernel keeps them at their floor until own-speaker asks
 	"camera": ["apple_isp"],
 	"video": ["apple_avd"],	# H.264, HEVC, VP9 and AV1
 	"neural": ["ane_t6021"],	# The Neural Engine. It starts when a program comes, and rests otherwise
