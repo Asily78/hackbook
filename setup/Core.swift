@@ -96,7 +96,7 @@ struct Space {
   let most: Int, missing: Int  // GB for the user's files, and GB that must be freed first
 
   init(_ mac: Mac) {
-    let ours = Space.boot + Space.files, room = mac.gap + max(0, mac.current - mac.minimum - Space.spare - Space.made) - ours  // The free space first. macOS keeps its reserve
+    let ours = Space.boot + Space.files + (mac.kind?.own(mac.system) ?? true ? 0 : Apple.room / 2), room = mac.gap + max(0, mac.current - mac.minimum - Space.spare - Space.made) - ours  // The free space first. macOS keeps its reserve
     most = max(0, room / GB / Space.step * Space.step)
     missing = most >= Space.least ? 0 : (Space.least * GB - (mac.gap + mac.current - mac.minimum - Space.spare - Space.made - ours) + GB - 1) / GB
   }

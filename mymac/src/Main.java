@@ -463,7 +463,7 @@ public final class Main extends Activity {
 				Map<String, String> m = Helper.get();
 				for (String k : new java.util.TreeSet<>(m.keySet()))
 					state.append(k).append(' ').append(m.get(k)).append('\n');
-				Report.send(SystemProperties.get("debug.hackbook.report", Report.PLACE), m.getOrDefault("update.version", ""), Build.MODEL, said, state.toString(), Helper.log());
+				Report.send(SystemProperties.get("debug.hackbook.report", Report.PLACE), m.getOrDefault("update.version", ""), m.getOrDefault("mac.model", Build.MODEL), said, state.toString(), Helper.log());
 				done = true;
 			} catch (Exception e) {
 				// Said below

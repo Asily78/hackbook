@@ -54,7 +54,7 @@ enum Here {
 
   // The parts of the work and how long each takes, about, on a line of 100 Mbit/s
   static let steps: [(name: String, share: Double)] = [
-    ("Downloading GooglebookOS from Google", 0.6), ("Unpacking the system", 0.05), ("Adding the drivers for this Mac", 0.03),
+    ("Downloading GooglebookOS", 0.6), ("Unpacking the system", 0.05), ("Adding the drivers for this Mac", 0.03),
     ("Checking macOS and the files", 0.04), ("Making room next to macOS", 0.04), ("Preparing the startup disk", 0.08), ("Copying the system", 0.16),
   ]
   static let wait = "Leave your Mac on. While macOS makes room, the screen and the pointer can stand still for some minutes. That is normal."
@@ -74,13 +74,14 @@ enum Here {
   }
   nonisolated static func check() -> (Mac?, Pack?, [Check]) {
     let mac = try? Mac.here(), pack = try? Pack.read(Here.parts), right = mac.map { m in pack?.fits(m) == true } ?? false
-    let space = mac.map(Space.init), free = Here.free(), room = free >= System.room && space?.fits == true, plugged = Here.plugged
-    let missing = max(space?.missing ?? 0, (System.room - free + GB - 1) / GB)
+    let own = mac.flatMap { m in m.kind?.own(m.system) } ?? true, need = System.room + (own ? 0 : Apple.room)
+    let space = mac.map(Space.init), free = Here.free(), room = free >= need && space?.fits == true, plugged = Here.plugged
+    let missing = max(space?.missing ?? 0, (need - free + GB - 1) / GB)
     return (mac, pack, [
       Check(icon: "laptopcomputer", name: "This Mac", text: right ? mac!.kind?.name ?? mac!.model : mac.map { pack?.boards.contains($0.board) == true } == true ? "macOS 27 is needed" : "Hackbook has no support for this Mac yet", ok: right),
       Check(icon: "internaldrive", name: "Space", text: room ? "\(space!.most) GB can go to GooglebookOS" : "Free \(missing) GB more on this Mac. macOS keeps a part of the free space for itself", ok: room),
       Check(icon: "powerplug", name: "Power", text: plugged ? "Plugged in" : "Plug in your Mac", ok: plugged),
-      Check(icon: "wifi", name: "Internet", text: "Setup downloads 7.7 GB from Google"),
+      Check(icon: "wifi", name: "Internet", text: own ? "Setup downloads 7.7 GB from Google" : "Setup downloads 7.7 GB from Google and 1.3 GB from Apple"),
     ])
   }
 
@@ -97,8 +98,9 @@ enum Here {
   private nonisolated func tell(_ step: Int, _ part: Double) { DispatchQueue.main.async { MainActor.assumeIsolated { self.show(step, part) } } }
 
   func install() { work("Installing GooglebookOS") { [self] password, pack, mac in
-    let data = Int(size) * GB, agreed = agreed, system = Here.system(pack)
-    try await away { try system.make(mac: mac, preboot: Source.folder("Preboot")) { self.tell($0, $1) } }
+    let data = Int(size) * GB, agreed = agreed, system = Here.system(pack), first = mac.kind?.own(mac.system) ?? true ? 0 : 0.15  // Of the download
+    if first > 0 { try await away { try Apple.it.get(board: mac.board, to: system.folder.appendingPathComponent(System.apple)) { self.tell(0, first * $0) } } }
+    try await away { try system.make(mac: mac, preboot: Source.folder("Preboot")) { self.tell($0, $0 == 0 ? first + (1 - first) * $1 : $1) } }
     step = 3; part = 0
     let disk = try Mac.plist(try run(Disk.tool, ["info", "-plist", "/"]))
     guard let container = disk["APFSContainerReference"] as? String else { throw Problem("Setup could not find the disk of macOS.") }
@@ -274,7 +276,7 @@ struct Main: View {
       Button { m.agreed.toggle() } label: {
         HStack(alignment: .top, spacing: 14) {
           Image(systemName: m.agreed ? "checkmark.square.fill" : "square").font(.system(size: 20)).foregroundColor(m.agreed ? .primary1 : .variant)
-          Text(m.tried ? Main.terms : Main.terms + (m.pack?.known(m.mac) == false ? " Nobody has started Hackbook on this model yet. It may show a black screen, and some parts may not work. Its speakers stay off." + (m.mac.map { $0.kind?.drawn($0.system) ?? true } == false ? " With your version of macOS everything is drawn without the GPU, which is slower." : "") : " Nobody has tried your version of macOS yet.")).font(.text(14)).foregroundColor(.on).lineSpacing(3).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+          Text(m.tried ? Main.terms : Main.terms + (m.pack?.known(m.mac) == false ? " Nobody has started Hackbook on this model yet. It may show a black screen, and some parts may not work. Its speakers stay off." : " Nobody has tried your version of macOS yet.")).font(.text(14)).foregroundColor(.on).lineSpacing(3).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
         }.padding(18).frame(maxWidth: .infinity, alignment: .leading).background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(.white)).contentShape(Rectangle())
       }.buttonStyle(.plain).disabled(m.busy).accessibilityAddTraits(m.agreed ? .isSelected : [])
       secret

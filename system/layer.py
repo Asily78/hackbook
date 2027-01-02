@@ -45,6 +45,7 @@ add("firmware/apple/avd-fw-v5-t2.bin", (HERE.parent / "kernel/firmware/avd-fw-v5
 add("bin/own-chips", (O / "chips").read_bytes(), "vendor_shell_exec", 0o755)
 add("bin/own-chips.sh", (HERE / "own-chips.sh").read_bytes(), "vendor_shell_exec", 0o755)
 add("etc/own/clip.bin", (HERE / "clip.bin").read_bytes())
+there("etc/own/mac", "mac")	# Which Mac it is and its macOS, for reports
 there("etc/own/neural.bin", "neural")	# Only where tests/neural made it
 # Google's camera service asks this list which USB camera is the built-in one. The lens is a guess, macOS does not tell it
 add("bin/own-camera", (O / "camera").read_bytes(), "vendor_shell_exec", 0o755)

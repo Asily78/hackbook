@@ -31,7 +31,7 @@ You need a Mac with Apple silicon, macOS 27, about 50 GB of free space, and the 
 
 1. Get `Hackbook-Setup.zip` from the [releases](https://github.com/Asily78/hackbook/releases). You can also [build it](docs/building.md) yourself.
 2. Open Hackbook Setup. macOS blocks it the first time, because I don't have a paid Apple developer account. Go to System Settings, Privacy & Security, and click Open Anyway.
-3. Choose the size and let it work. It downloads 7.7 GB from Google. Changing the disk needs the password of your Mac: Setup hands it straight to macOS's own `sudo`, through its input and not on a command line, and neither stores nor sends it. [`Job.swift`](setup/Job.swift) has the lines.
+3. Choose the size and let it work. It downloads 7.7 GB from Google, and on a Mac older than M5 often 1.3 GB from Apple. Changing the disk needs the password of your Mac: Setup hands it straight to macOS's own `sudo`, through its input and not on a command line, and neither stores nor sends it. [`Job.swift`](setup/Job.swift) has the lines.
 4. Shut down the Mac, hold the power button, choose Hackbook and enter your password. Setup shows this step as an animation before you close it.
 
 This also works on a Mac that never had another system. Apple only starts other systems with the security setting “Permissive”, so step 4 turns it on for the Hackbook volume. macOS keeps its own setting.

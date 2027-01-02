@@ -455,6 +455,8 @@ static void updates(int to)
 	dprintf(to, "update.kernel %s\n", kernel);
 	if (get("/vendor/etc/own/version", v, sizeof v) > 0)
 		dprintf(to, "update.version %s\n", v);
+	if (get("/vendor/etc/own/mac", v, sizeof v) > 0)	/* Such as J813 27.3, from Setup */
+		dprintf(to, "mac.model %s\n", v);
 	if (*gave)
 		dprintf(to, "update.undone %s\n", gave);
 	tell(to, "update.space", places[0].there && places[1].there ? (long)(places[0].at < places[1].at ? places[0].at : places[1].at) : -1);

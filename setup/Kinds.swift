@@ -13,8 +13,8 @@ struct Kind {
 
   var tree: String { "\(board.lowercased()).dtb" }  // In the folder Parts
   var m5: Bool { soc == "T8142" || soc.hasPrefix("T6050") }
-  // The graphics run the program that macOS has for them. For M5 the drivers know the one of every macOS 27, for the others only the one of 27.2. With another one the processor draws
-  func drawn(_ system: String) -> Bool { m5 || (system + ".").hasPrefix("27.2.") }
+  // The firmware comes from the macOS of the startup volume. For M5 the drivers know that of every macOS 27, for the others only that of 27.2. Without this they get the files of 27.2.1, see Apple.swift, which does not have those of the J804
+  func own(_ system: String) -> Bool { m5 || board == "J804" || ["27.2", "27.2.1"].contains(system) }
   // The trackpads of the first MacBooks have their program inside, a Mac without a lid has no trackpad
   var trackpad: Bool { size > 0 && !["T8103", "T6000", "T6001"].contains(soc) }
 

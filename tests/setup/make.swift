@@ -65,7 +65,7 @@ import Foundation
     for k in Kind.all {
       var m = mac
       m.board = k.board
-      for (v, known) in [("27.1", false), ("27.2", true), ("27.2.1", true), ("27.3.1", false), ("27.20", false)] { m.system = v; check(pack.fits(m) == pack.boards.contains(k.board) && k.drawn(v) == (known || k.m5), k.name + " " + v) }
+      for (v, known) in [("27.1", false), ("27.2", true), ("27.2.1", true), ("27.3.1", false)] { m.system = v; check(pack.fits(m) == pack.boards.contains(k.board) && k.own(v) == (known || k.m5 || k.board == "J804"), k.name + " " + v) }
       for v in ["26.6", "28.0", "2", ""] { m.system = v; check(!pack.fits(m), k.name + " " + v) }
     }
     check(Kind.all.filter(\.m5).count == 10 && Kind.all.count == 60, "the kinds")

@@ -396,7 +396,7 @@ static int broadcom(void)
 static int ours(const char *name)
 {
 	static const char *const early[] = {"apple,t8103", "apple,t8112", "apple,t8122", "apple,t600", "apple,t602", "apple,t603"};
-	static int big = -1, old;
+	static int big = -1, old, late;
 	if (big < 0) {
 		size_t n = 0;
 		char *s = slurp("/proc/device-tree/compatible", &n);
@@ -405,7 +405,7 @@ static int ours(const char *name)
 			for (size_t k = 0; k < sizeof early / sizeof *early; k++)
 				old |= !strncmp(s + i, early[k], strlen(early[k]));
 		for (size_t i = 0; s && i < n; i += strlen(s + i) + 1)
-			big |= !strcmp(s + i, "apple,t6050");
+			big |= !strcmp(s + i, "apple,t6050"), late |= !strcmp(s + i, "apple,t6050") || !strcmp(s + i, "apple,t8142") || !strcmp(s + i, "apple,t8152");
 		free(s);
 	}
 	if (!strncmp(name, "brcm", 4) || !strcmp(name, "hci_bcm4377"))
@@ -414,6 +414,8 @@ static int ours(const char *name)
 		return !strstr(name, "_t6050") == !big;
 	if (!strcmp(name, "snd_soc_apple_mca") || !strncmp(name, "snd_soc_cs42l", 13) && strcmp(name, "snd_soc_cs42l84") || !strcmp(name, "snd_soc_tas2770"))
 		return old;
+	if (!strcmp(name, "snd_soc_aop") || !strcmp(name, "snd_soc_t8152_aop_audio"))	/* The microphones */
+		return !strcmp(name, "snd_soc_aop") == !late;
 	return 1;
 }
 

@@ -13,12 +13,12 @@ struct Google: Codable, Equatable {  // The recovery image that Google offers fo
 }
 
 final class Download: NSObject, URLSessionDataDelegate {
-  private let file: FileHandle, want: Int, progress: (Int) -> Void
+  private let file: FileHandle, want, from: Int, by: String, progress: (Int) -> Void
   private var have: Int, problem: Error?
   private let done = DispatchSemaphore(value: 0)
 
   // Goes on where it stopped before, also after the network was away
-  static func get(_ g: Google, to: URL, progress: @escaping (Int) -> Void) throws {
+  static func get(_ g: Google, from: Int = 0, to: URL, by: String = "Google", progress: @escaping (Int) -> Void) throws {
     let fm = FileManager.default
     if !fm.fileExists(atPath: to.path) { fm.createFile(atPath: to.path, contents: nil) }
     var tries = 0
@@ -26,7 +26,7 @@ final class Download: NSObject, URLSessionDataDelegate {
       let before = try fm.attributesOfItem(atPath: to.path)[.size] as? Int ?? 0
       if before >= g.need { return }
       do {
-        try Download(to, before, g.need, progress).run(g)
+        try Download(to, before, g.need, from, by, progress).run(g)
         return
       } catch {
         try Task.checkCancellation()
@@ -37,8 +37,8 @@ final class Download: NSObject, URLSessionDataDelegate {
       }
     }
   }
-  private init(_ f: URL, _ have: Int, _ want: Int, _ progress: @escaping (Int) -> Void) throws {
-    (file, self.have, self.want, self.progress) = (try FileHandle(forWritingTo: f), have, want, progress)
+  private init(_ f: URL, _ have: Int, _ want: Int, _ from: Int, _ by: String, _ progress: @escaping (Int) -> Void) throws {
+    (file, self.have, self.want, self.from, self.by, self.progress) = (try FileHandle(forWritingTo: f), have, want, from, by, progress)
     try file.seekToEnd()
   }
   private func run(_ g: Google) throws {
@@ -49,7 +49,7 @@ final class Download: NSObject, URLSessionDataDelegate {
     let s = URLSession(configuration: settings, delegate: self, delegateQueue: nil)
     defer { s.invalidateAndCancel() }
     var r = URLRequest(url: URL(string: g.url)!)
-    r.setValue("bytes=\(have)-\(want - 1)", forHTTPHeaderField: "Range")
+    r.setValue("bytes=\(from + have)-\(from + want - 1)", forHTTPHeaderField: "Range")
     r.setValue("identity", forHTTPHeaderField: "Accept-Encoding")  // Otherwise the server packs it once more, and the parts do not fit together
     size = g.size
     let t = s.dataTask(with: r)
@@ -61,8 +61,8 @@ final class Download: NSObject, URLSessionDataDelegate {
   private var size = 0
   func urlSession(_ s: URLSession, dataTask t: URLSessionDataTask, didReceive r: URLResponse, completionHandler answer: @escaping (URLSession.ResponseDisposition) -> Void) {
     let h = r as? HTTPURLResponse
-    if h?.statusCode == 206, h?.value(forHTTPHeaderField: "Content-Range") == "bytes \(have)-\(want - 1)/\(size)" { return answer(.allow) }
-    problem = (h?.statusCode ?? 500) >= 500 ? URLError(.badServerResponse) : Problem("Google changed or removed this version of the system. Look for a newer Hackbook Setup.")
+    if h?.statusCode == 206, h?.value(forHTTPHeaderField: "Content-Range") == "bytes \(from + have)-\(from + want - 1)/\(size)" { return answer(.allow) }
+    problem = (h?.statusCode ?? 500) >= 500 ? URLError(.badServerResponse) : Problem("\(by) changed or removed this version of the system. Look for a newer Hackbook Setup.")
     answer(.cancel)
   }
   func urlSession(_ s: URLSession, dataTask t: URLSessionDataTask, didReceive d: Data) {
@@ -80,6 +80,7 @@ struct System {
   var kept: URL { folder.appendingPathComponent("vendor") }  // The few files of Google that changes.img is made with. An update needs no download then
   static let changes = "changes.img", first = "first.img"
   static let room = 13 * GB  // What it needs while it works
+  static let apple = "apple"  // The startup files of another macOS, see Apple.swift
 
   // Everything for a new installation. Steps: 0 download, 1 unpack, 2 make
   func make(mac: Mac, preboot: URL, progress: @escaping (Int, Double) -> Void) throws {
@@ -174,6 +175,7 @@ struct System {
       case "noise": guard let d = own.noise else { continue }; data = d
       case "neural": guard let d = try? Data(contentsOf: folder.deletingLastPathComponent().appendingPathComponent("neural.bin")) else { continue }; data = d  // Networks for the test, see tests/neural
       case "speakers": guard let d = try? Data(contentsOf: voice), !d.isEmpty else { continue }; data = d
+      case "mac": data = Data("\(mac.board) \(mac.system)\n".utf8)
       case "copy": data = try google(w[1])
       case "wifi": data = try System.wifi(google(w[1]))
       case "settings": data = System.settings(try google(w[1]), m.without, m.settings.map { $0.replacingOccurrences(of: "Googlebook 13", with: kind.size > 0 ? "Googlebook \(kind.size)" : "Googlebook").replacingOccurrences(of: "T8142", with: kind.soc) })
@@ -217,7 +219,7 @@ struct System {
     return m.files.values.map { $0.how.split(separator: " ") }.filter { ["copy", "wifi", "settings"].contains($0[0]) }
       .allSatisfy { FileManager.default.fileExists(atPath: kept.appendingPathComponent(pack.google.images[0].sum.prefix(12) + "/" + $0[1]).path) }
   }
-  func clean() { for n in pack.google.images.map(\.name) + [System.changes, System.first, "Image", "mac.dtb", "google.zip"] { try? FileManager.default.removeItem(at: folder.appendingPathComponent(n)) } }
+  func clean() { for n in pack.google.images.map(\.name) + [System.changes, System.first, "Image", "mac.dtb", "google.zip", System.apple] { try? FileManager.default.removeItem(at: folder.appendingPathComponent(n)) } }
 
   // Google's Wi-Fi library passes on an empty answer of any radio that is not from Qualcomm. It has to say "not supported"
   // instead, and Android uses its own list then: wifi_get_supported_iface_concurrency_matrix is a jump, and its target returns -3

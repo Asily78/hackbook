@@ -174,6 +174,9 @@ func why(_ f: () throws -> Void) -> String { do { try f(); return "" } catch { r
     let own = words.components(separatedBy: "androidboot.serialno=").last!.prefix { $0 != " " }
     check(own.count == 14 && own.hasPrefix("HB") && own != "HACKBOOK", "its own serial number")
     check(try Disk.object(parts: parts, files: m.files, data: m.data.uppercased()) == object && Disk.object(parts: parts, files: m.files, data: m.files) != object, "the same number after an update, another one elsewhere")
+    for (tree, card) in [("apple,t8142-aop-audio\0", "snd_soc_t8152_aop_audio"), ("apple,t8112-aop-audio\0apple,aop-audio\0", "snd_soc_aop"), ("apple,t6041-aop-audio\0", "snd_soc_aop"), ("", "snd_soc_t8152_aop_audio")] {
+      check(try Disk.object(parts: parts, files: m.files, data: m.data, tree: Data(tree.utf8)).range(of: Data(" snd.slots=\(card),snd_soc_macaudio,snd_aloop ".utf8)) != nil, "the first sound card, " + tree)
+    }
     var journal: URL { v.appendingPathComponent("hackbook/journal.img") }  // The place of the volume can change
     var log: URL { v.appendingPathComponent(Disk.log) }
     check(try Data(contentsOf: journal).count == Disk.journal && Data(contentsOf: journal)[2048..<2060] == Disk.mark && Data(contentsOf: v.appendingPathComponent("hackbook/misc.img"))[4064..<4076] == Disk.mark && Data(contentsOf: log).count == 65536)

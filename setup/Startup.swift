@@ -10,6 +10,7 @@ struct Source {  // The macOS that is running
   var preboot, recovery: URL  // The folders of this macOS on its two helper volumes
   var release = [String: Any]()  // Its list of files
   var files: [(path: String, size: Int)] = []  // In preboot/restore
+  var owners: URL? = nil  // The preboot folder of this macOS, when the files are those of another one
   static let image = "usr/standalone/firmware/arm64eBaseSystem.dmg"
 
   static func folder(_ role: String) throws -> URL {
@@ -145,7 +146,7 @@ struct Startup {
 
     // Who may allow the change in Recovery
     let owners = "var/db/AdminUserRecoveryInfo.plist", mine = p.appendingPathComponent(owners)
-    try write(try Data(contentsOf: from.preboot.appendingPathComponent(owners)), mine)
+    try write(try Data(contentsOf: (from.owners ?? from.preboot).appendingPathComponent(owners)), mine)
     try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: mine.path)
 
     for n in ["usr/standalone/bootcaches.plist", "System/Library/CoreServices/PlatformSupport.plist", Startup.version] { try write(try Data(contentsOf: from.system.appendingPathComponent(n)), s.appendingPathComponent(n)) }

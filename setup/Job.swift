@@ -58,8 +58,9 @@ struct Job: Codable {
     guard Job.made(record)?.version == nil else { throw Problem("GooglebookOS was already installed with Setup. Remove it first.") }
     let p = try ready(mac, google: true) { progress(0, $0 / 2) }
     guard !password.isEmpty, try Startup.owner(user) else { throw Problem("This user may not change how the Mac starts. Sign in as the user who set up this Mac.") }
-    var source = try Job.source ?? Source.here()
-    try source.check(board: mac.board, build: mac.build) { progress(0, 0.5 + $0 / 2) }
+    let own = mac.kind?.own(mac.system) ?? true
+    var source = try Job.source ?? (own ? Source.here() : Apple.source(URL(fileURLWithPath: system).appendingPathComponent(System.apple)))
+    try source.check(board: mac.board, build: own ? mac.build : Apple.it.build) { progress(0, 0.5 + $0 / 2) }
     let object = try BootObject.unpack(Data(contentsOf: folder.appendingPathComponent("start.z")))
     guard let group = try Mac.plist(try run(Disk.tool, ["info", "-plist", "/"]))["APFSVolumeGroupID"] as? String else { throw Problem("Setup could not read the startup disk of macOS.") }
     let disk = try Disk.of(container: container)

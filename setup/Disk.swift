@@ -110,7 +110,7 @@ struct Disk {
     let fm = FileManager.default, p = try part(m.files)
     guard p.kind == "Microsoft Basic Data", try part(m.data).kind == "Linux Filesystem" else { throw Problem("A partition is not the expected one. Nothing was changed.") }
     let v = try open(p), to = v.appendingPathComponent(Disk.folder), names = images + [System.changes, "Image", "mac.dtb", System.first]
-    let object = try Disk.object(parts: parts, files: m.files, data: m.data)
+    let object = try Disk.object(parts: parts, files: m.files, data: m.data, tree: Data(contentsOf: system.appendingPathComponent("mac.dtb")))
     try Data().write(to: v.appendingPathComponent(".metadata_never_index"))
     try fm.createDirectory(at: to, withIntermediateDirectories: true)
     let sizes = try names.map { try fm.attributesOfItem(atPath: system.appendingPathComponent($0).path)[.size] as? Int ?? 0 }, all = Double(max(1, sizes.reduce(0, +)))
@@ -156,9 +156,11 @@ struct Disk {
     progress(1)
   }
   // The loader, and behind it what it has to start
-  static func object(parts: URL, files: String, data: String) throws -> Data {
+  static func object(parts: URL, files: String, data: String, tree: Data = Data()) throws -> Data {
     let loader = try Data(contentsOf: parts.appendingPathComponent("stage2.bin"))
     var words = try String(contentsOf: parts.appendingPathComponent("cmdline"), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines) + " own.data=" + data.lowercased()
+    // Android looks for the microphones on the first sound card. The older ones have a driver of their own
+    if ["apple,aop-audio", "apple,t6030-aop-audio", "apple,t6041-aop-audio", "apple,t8140-aop-audio"].contains(where: { tree.range(of: Data(($0 + "\0").utf8)) != nil }) { words = words.replacingOccurrences(of: "snd.slots=snd_soc_t8152_aop_audio,", with: "snd.slots=snd_soc_aop,") }
     // A serial number of its own for each Hackbook, not the Mac's: it comes from the random name of the data partition, so updates keep it
     let nobody = "androidboot.serialno=HACKBOOK", serial = "HB" + hex(SHA256.hash(data: Data(("hackbook-serial-v1 " + data.lowercased()).utf8))).prefix(12).uppercased()
     guard words.contains(nobody) else { throw Problem("Setup is damaged. Download it again.") }
