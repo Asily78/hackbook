@@ -33,7 +33,7 @@ At the first start our driver draws a few small test pictures before Android dra
 
 ## The models
 
-Every MacBook has a device tree of its own. Setup looks at the model and installs the right one. [Models](models.md) has the list. The 15-inch MacBook Air has six speakers instead of four. Setup takes their limits from the macOS on that Mac. Those limits are about heat, and a second guard of its own watches the heat too. They stay at least 12 dB below full. On a MacBook Pro the speakers are off, headphones work.
+Every Mac has a device tree of its own. Setup looks at the model and installs the right one. [Models](models.md) has the list. The 15-inch MacBook Air has six speakers instead of four. Setup takes their limits from the macOS on that Mac. Those limits are about heat, and a second guard of its own watches the heat too. They stay at least 12 dB below full. On every other Mac the speakers are off.
 
 ## The speakers
 

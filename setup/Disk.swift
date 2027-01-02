@@ -76,6 +76,9 @@ struct Disk {
       guard n.count == 3, n.map(\.kind) == ["Apple_APFS", "Microsoft Basic Data", "Linux Filesystem"], abs(n[0].size - boot) < 16_000_000, abs(n[1].size - files) < 64_000_000, n[2].size > data - 400_000_000,
         now.firstIndex(of: n[0]) == now.firstIndex(where: { $0.id == store.id })! + 1, old.allSatisfy({ o in o.id == store.id || now.contains(o) })
       else { throw Disk.strange }
+      #if HKTEST
+      if Disk.stuck > 0 { throw Disk.strange }
+      #endif
       let made = Made(macos: store.id, boot: n[0].id, files: n[1].id, data: n[2].id)
       try record(made)
       return made
@@ -203,6 +206,7 @@ struct Disk {
       guard !old.contains(p.id), like, ours.count < 4 else { break }
       ours.append(p.id)
     }
+    guard !ours.isEmpty else { try? grow(all[at].id); return }  // Nothing is lost when macOS keeps its size for now
     try remove(ours.reversed(), macos: all[at].id)
   }
 
@@ -210,6 +214,9 @@ struct Disk {
   private func remove(_ ids: [String], macos: String) throws {
     guard !ids.contains(macos) else { throw Problem("The record of the installation is damaged.") }
     _ = try part(macos)
+    #if HKTEST
+    if Disk.stuck > 0 { Disk.stuck -= 1; throw Problem("diskutil is busy") }
+    #endif
     for id in ids {
       guard let p = try parts().first(where: { $0.id == id }) else { continue }
       if p.kind == "Apple_APFS" { try run(Disk.tool, ["apfs", "deleteContainer", try container(p)]) } else { try run(Disk.tool, ["eraseVolume", "free", "none", p.device]) }
@@ -221,7 +228,7 @@ struct Disk {
     }
   }
   #if HKTEST
-  static var busy = 0
+  static var busy = 0, stuck = 0
   #endif
   private func grow(_ macos: String) throws {
     #if HKTEST

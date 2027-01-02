@@ -8,7 +8,7 @@
 	<uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 	<application android:label="My Mac" android:icon="@mipmap/icon" android:theme="@style/App" android:allowBackup="false" android:hasCode="true">
 		<activity android:name=".Main" android:exported="true" android:launchMode="singleTask" android:resizeableActivity="true"
-			android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|keyboard|keyboardHidden|navigation|touchscreen">
+			android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|keyboard|keyboardHidden|navigation|touchscreen|uiMode">
 			<intent-filter>
 				<action android:name="android.intent.action.MAIN" />
 				<category android:name="android.intent.category.LAUNCHER" />

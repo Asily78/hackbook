@@ -1,5 +1,5 @@
-name: Another MacBook
-description: You tried Hackbook on a 15-inch MacBook Air or a MacBook Pro. Tell what works
+name: Another Mac
+description: You tried Hackbook on another Mac than the 13-inch MacBook Air with M5. Tell what works
 body:
   - type: markdown
     attributes:
@@ -9,13 +9,13 @@ body:
   - type: dropdown
     attributes:
       label: Model
-      options: ["MacBook Air 15-inch, M5", "MacBook Pro 14-inch, M5", "MacBook Pro, M5 Pro", "MacBook Pro, M5 Max"]
+      options: ["MacBook Air 15-inch, M5", "MacBook Pro 14-inch, M6", "Mac mini, M6", "MacBook Neo 13-inch, A18 Pro", "MacBook Pro 14-inch, M5", "MacBook Pro 14-inch, M5 Max", "MacBook Pro 14-inch, M5 Pro", "MacBook Pro 16-inch, M5 Max", "MacBook Pro 16-inch, M5 Pro", "Mac Studio, M5 Max", "Mac Studio, M5 Ultra", "Mac mini, M5 Pro", "MacBook Air 13-inch, M4", "MacBook Air 15-inch, M4", "MacBook Pro 14-inch, M4", "MacBook Pro 14-inch, M4 Max", "MacBook Pro 14-inch, M4 Pro", "MacBook Pro 16-inch, M4 Max", "MacBook Pro 16-inch, M4 Pro", "Mac Studio, M4 Max", "Mac mini, M4", "Mac mini, M4 Pro", "iMac 24-inch, M4, 2 ports", "iMac 24-inch, M4, 4 ports", "MacBook Air 13-inch, M3", "MacBook Air 15-inch, M3", "MacBook Pro 14-inch, M3", "MacBook Pro 14-inch, M3 Max (14-core)", "MacBook Pro 14-inch, M3 Max (16-core)", "MacBook Pro 14-inch, M3 Pro", "MacBook Pro 16-inch, M3 Max (14-core)", "MacBook Pro 16-inch, M3 Max (16-core)", "MacBook Pro 16-inch, M3 Pro", "Mac Studio, M3 Ultra", "iMac 24-inch, M3, 2 ports", "iMac 24-inch, M3, 4 ports", "MacBook Air 13-inch, M2", "MacBook Air 15-inch, M2", "MacBook Pro 13-inch, M2", "MacBook Pro 14-inch, M2 Max", "MacBook Pro 14-inch, M2 Pro", "MacBook Pro 16-inch, M2 Max", "MacBook Pro 16-inch, M2 Pro", "Mac Pro, M2 Ultra", "Mac Studio, M2 Max", "Mac Studio, M2 Ultra", "Mac mini, M2", "Mac mini, M2 Pro", "MacBook Air 13-inch, M1", "MacBook Pro 13-inch, M1", "MacBook Pro 14-inch, M1 Max", "MacBook Pro 14-inch, M1 Pro", "MacBook Pro 16-inch, M1 Max", "MacBook Pro 16-inch, M1 Pro", "Mac Studio, M1 Max", "Mac Studio, M1 Ultra", "Mac mini, M1", "iMac 24-inch, M1, 2 ports", "iMac 24-inch, M1, 4 ports"]
     validations:
       required: true
   - type: input
     attributes:
       label: Hackbook and macOS
-      placeholder: Hackbook 27.2, macOS 27.3 (26C5035r)
+      placeholder: Hackbook 27.2, macOS 27.3.1
     validations:
       required: true
   - type: checkboxes
@@ -36,7 +36,7 @@ body:
   - type: dropdown
     attributes:
       label: Speakers
-      description: They start quiet on purpose, and stay off on a MacBook Pro. Turn the volume up slowly, and stop if anything sounds wrong.
+      description: They start quiet on purpose, and stay off on every Mac but the two MacBook Airs with M5. Turn the volume up slowly, and stop if anything sounds wrong.
       options: [Clean at every volume, Too quiet, They crackle or distort, No sound, Not tried]
     validations:
       required: true

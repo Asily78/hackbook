@@ -43,6 +43,7 @@ struct Job: Codable {
   // The power can go while the partitions are made or filled. Then the next installation takes them back first
   private struct Begun: Codable { let old: [String] }
   private static func begun(_ record: URL) -> URL { record.deletingLastPathComponent().appendingPathComponent("begun.json") }
+  private static let left = Problem("Setup stopped and could not remove the new partitions. Open Setup again to remove them.")
   private func takeBack(_ disk: Disk, _ record: URL) throws {
     if let m = Job.made(record) { try disk.remove(m); try FileManager.default.removeItem(at: record) }
     let file = Job.begun(record)
@@ -71,8 +72,14 @@ struct Job: Codable {
     try fm.createDirectory(at: record.deletingLastPathComponent(), withIntermediateDirectories: true)
     try JSONEncoder().encode(Begun(old: disk.parts().map(\.id))).write(to: Job.begun(record), options: .atomic)
     Thread.sleep(forTimeInterval: Job.pause)  // macOS can stand still while it makes room. The window has to say so before
-    defer { try? fm.removeItem(at: Job.begun(record)) }
-    var made = try disk.make(container: container, macos: macos, boot: Job.bootSize, files: Job.filesSize, data: data) { try Job.note($0, record) }
+    var made: Made
+    do {
+      made = try disk.make(container: container, macos: macos, boot: Job.bootSize, files: Job.filesSize, data: data) { try Job.note($0, record) }
+    } catch {  // Partitions that macOS did not take back then are found again with the notes, so those stay until the partitions are gone
+      do { try takeBack(disk, record) } catch { throw Job.left }
+      throw error
+    }
+    try? fm.removeItem(at: Job.begun(record))
     do {
       try disk.blank(try disk.part(made.data))
       let start = try Startup.make(container: try disk.container(try disk.part(made.boot))), icon = URL(fileURLWithPath: finish + "/Contents/Resources/icon.icns")
@@ -82,7 +89,7 @@ struct Job: Codable {
       try Job.note(made, record)
       try start.choose(user: user, password: password)  // Last, so a stop before this leaves macOS as the startup disk
     } catch {
-      do { try disk.remove(made); try fm.removeItem(at: record) } catch { throw Problem("Setup stopped and could not remove the new partitions. Open Setup again to remove them.") }
+      do { try disk.remove(made); try fm.removeItem(at: record) } catch { throw Job.left }
       throw error
     }
   }

@@ -29,6 +29,8 @@ static void set(struct led_classdev *led, enum led_brightness b)
 
 static int joined(struct led_classdev *led)
 {
+	if (led->brightness_set == set)	/* Our own light would call itself without end */
+		return -EINVAL;
 	led_set_brightness(led, READ_ONCE(level));
 	return 0;
 }
@@ -40,7 +42,7 @@ static void add(struct work_struct *w)
 	struct light *l = container_of(w, struct light, work);
 
 	if (led_classdev_register(l->handle.dev->dev.parent, &l->led))
-		l->led.name = NULL;
+		l->led.dev = NULL;	/* It holds an error then */
 }
 
 static bool built_in(struct input_handler *handler, struct input_dev *dev)

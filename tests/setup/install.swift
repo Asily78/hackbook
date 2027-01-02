@@ -136,6 +136,11 @@ func why(_ f: () throws -> Void) -> String { do { try f(); return "" } catch { r
       try put("", no); start(); try fm.removeItem(at: no)
       check(try Job.last.contains("new startup disk") && Disk.busy == 0 && disk.parts().map(\.id) == ids && !fm.fileExists(atPath: note.path) && !fm.fileExists(atPath: begun.path), "stopped \(left): " + Job.last)
     }
+    // The partitions could not be made, and not be taken back either
+    Disk.stuck = 2; start()
+    check(try Job.last.contains("Open Setup again") && disk.parts().count == ids.count + 3 && fm.fileExists(atPath: begun.path) && !fm.fileExists(atPath: note.path), "stuck: " + Job.last)
+    try put("", no); start(); try fm.removeItem(at: no)
+    check(try Job.last.contains("new startup disk") && disk.parts().map(\.id) == ids && !fm.fileExists(atPath: begun.path), "after stuck: " + Job.last)
     try put("", no); start(); try untouched("the very last command fails", "new startup disk"); try fm.removeItem(at: no)
     return print("PASS \(checks) checks, refusals")
     }

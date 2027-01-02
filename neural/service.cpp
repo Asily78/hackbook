@@ -100,7 +100,7 @@ class In {
 	template <typename T> static bool room(void *to, int32_t n, T **b) {
 		auto &v = *static_cast<std::vector<T> *>(to);
 		if (n < 0) return *b = nullptr, true;
-		if (n > 256 << 20) return false;
+		if (size_t(n) > (1 << 20) / sizeof(T)) return false;	// More than one message can hold
 		v.resize(n), *b = v.data();
 		return true;
 	}
@@ -164,7 +164,7 @@ Memory memory(In &in)
 	const bool whole_file = fd >= 0 && !fstat(fd, &st) && (!S_ISREG(st.st_mode) || (from >= 0 && size >= 0 && st.st_size >= from && st.st_size - from >= size));
 	if (in.good && whole_file && size > 0 && size <= 1ll << 30 && from >= 0) {
 		m.skip = from % page, prot &= PROT_READ | PROT_WRITE;
-		void *a = mmap(nullptr, size + m.skip, prot, MAP_SHARED, fd, from - m.skip);
+		void *a = mmap(nullptr, size + m.skip, prot | PROT_READ, MAP_SHARED, fd, from - m.skip);
 		if (a != MAP_FAILED) m.start = (uint8_t *)a + m.skip, m.size = size, m.writes = prot & PROT_WRITE;
 	}
 	if (fd >= 0) close(fd);

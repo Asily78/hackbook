@@ -4,7 +4,7 @@ body:
   - type: input
     attributes:
       label: Mac and macOS
-      placeholder: MacBook Air 13-inch or 15-inch, M5, macOS 27.3 (26C5035r)
+      placeholder: MacBook Air 13-inch, M5, macOS 27.3.1
     validations:
       required: true
   - type: dropdown

@@ -569,7 +569,7 @@ bool Builder::pool(int in, int out, const Pool &p)
 	if (!p.max && !edge && p.kh == a.h && p.kw == a.w)
 		return mean(in, out);
 	if (p.kh > 5 || p.kw > 5) {
-		if (p.max || edge)
+		if (p.max || edge || p.kh > 16 || p.kw > 8)	// Before there are weights for it
 			return no("a pool that is too large");
 		Conv c;
 		c.kh = p.kh, c.kw = p.kw, c.sy = p.sy, c.sx = p.sx, c.depthwise = true;
