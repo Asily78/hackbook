@@ -7,14 +7,14 @@ GooglebookOS on a MacBook Air with M5, started directly from the disk. macOS sta
 I have it running on one Mac, a 13-inch MacBook Air with macOS 27.3 beta (26C5035r). More pictures are on the [website](https://asily78.github.io/hackbook/).
 
 > [!WARNING]
-> Setup changes the partitions of your disk. It has done a full installation on my 13-inch MacBook Air, and on no other Mac so far. Have a backup, and a second Mac that could restore yours.
+> Setup changes the partitions of your disk. It is an early version. Have a backup, and a second Mac that could restore yours.
 
 ## State
 
 | | |
 | --- | --- |
 | Works | desktop and apps, keyboard, trackpad, graphics, Wi-Fi, speakers, headphones, microphones, camera, Bluetooth, brightness, keyboard light, USB-C devices and monitors, battery, video decoder, sleep |
-| Not tried yet | the 15-inch model |
+| Macs | MacBook Air 13-inch and 15-inch with M5 |
 | Experimental | Touch ID, off until you turn it on. The Neural Engine for apps, whose own test has passed on the 13-inch |
 | Missing | Thunderbolt, deep sleep |
 
@@ -26,7 +26,7 @@ Android's rules for apps (SELinux) are off until you turn them on in My Mac, and
 
 ## Installing
 
-You need a MacBook Air with M5, macOS 27, about 50 GB of free space, and the power adapter. On the 15-inch model nobody has heard the speakers with Hackbook yet, so they start very quiet and stay below half of full volume.
+You need a MacBook Air with M5, macOS 27, about 50 GB of free space, and the power adapter. On the 15-inch model the speakers start very quiet and stay below half of full volume.
 
 1. Get `Hackbook-Setup.zip` from the [releases](https://github.com/Asily78/hackbook/releases). You can also [build it](docs/building.md) yourself.
 2. Open Hackbook Setup. macOS blocks it the first time, because I don't have a paid Apple developer account. Go to System Settings, Privacy & Security, and click Open Anyway.

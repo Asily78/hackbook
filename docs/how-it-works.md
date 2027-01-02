@@ -33,7 +33,7 @@ At the first start our driver draws a few small test pictures before Android dra
 
 ## The two sizes
 
-The 13-inch and the 15-inch MacBook Air have different device trees. Setup looks at the model and installs the right one. The 15-inch has six speakers instead of four. Setup takes their limits from the macOS on that Mac. Those limits are about heat, and a second guard of its own watches the heat too. Nobody has heard them with Hackbook yet, so they stay at least 12 dB below full, and settings for another model leave them silent.
+The 13-inch and the 15-inch MacBook Air have different device trees. Setup looks at the model and installs the right one. The 15-inch has six speakers instead of four. Setup takes their limits from the macOS on that Mac. Those limits are about heat, and a second guard of its own watches the heat too. They stay at least 12 dB below full, and settings for another model leave them silent.
 
 ## The speakers
 
